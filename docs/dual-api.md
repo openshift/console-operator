@@ -98,6 +98,17 @@ Remove both flags from the operator Deployment's args. The operator reverts
 to single-cluster operation; no data migration is needed (operands live on
 the deployment API, CRs and status on the config API; nothing moves).
 
+## Developer workflow
+
+The same split simplifies running the operator locally during development:
+point `--config-kubeconfig` at a remote OpenShift cluster (with the payload
+ClusterRoles bound to that kubeconfig's identity) and leave the deployment
+side on a local cluster, and the operator reconciles real cluster config
+while applying the operand workloads next to your editor — no image build
+and deploy cycle. Because dual mode disables the route and health-check
+controllers, the deployment side does not have to serve
+`route.openshift.io`; a plain kube cluster works for the operand side.
+
 ## Example RBAC
 
 See `examples/dual-api/` for a namespaced Role for the deployment cluster
