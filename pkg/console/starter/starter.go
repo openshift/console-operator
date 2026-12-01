@@ -96,7 +96,7 @@ const (
 // Defined locally until the openshift/api features package is vendored.
 const tlsGroupPreferencesFeatureGate configv1.FeatureGateName = "TLSGroupPreferences"
 
-func RunOperator(ctx context.Context, controllerContext *controllercmd.ControllerContext) error {
+func RunOperator(ctx context.Context, controllerContext *controllercmd.ControllerContext, options DualAPIOptions) error {
 
 	kubeClient, err := kubernetes.NewForConfig(controllerContext.ProtoKubeConfig)
 	if err != nil {
