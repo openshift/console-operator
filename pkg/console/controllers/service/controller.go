@@ -81,7 +81,7 @@ func NewServiceSyncController(
 		).WithFilteredEventsInformers( // console resources
 		util.IncludeNamesFilter(serviceName, ctrl.getRedirectServiceName()),
 		serviceInformer.Informer(),
-	).ResyncEvery(time.Minute).WithSync(ctrl.Sync).
+	).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(ctrl.Sync).
 		ToController("ConsoleServiceController", recorder.WithComponentSuffix("console-service-controller"))
 }
 
