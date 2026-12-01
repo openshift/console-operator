@@ -10,16 +10,11 @@ import (
 	// kube
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
-	apiexensionsinformers "k8s.io/apiextensions-apiserver/pkg/client/informers/externalversions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
-	policyv1client "k8s.io/client-go/kubernetes/typed/policy/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
@@ -48,7 +43,6 @@ import (
 	"github.com/openshift/console-operator/pkg/console/controllers/util"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
-	"github.com/openshift/library-go/pkg/operator/genericoperatorclient"
 	"github.com/openshift/library-go/pkg/operator/managementstatecontroller"
 	"github.com/openshift/library-go/pkg/operator/resourcesynccontroller"
 	"github.com/openshift/library-go/pkg/operator/staleconditions"
@@ -58,22 +52,8 @@ import (
 
 	// clients
 	configclient "github.com/openshift/client-go/config/clientset/versioned"
-	configinformers "github.com/openshift/client-go/config/informers/externalversions"
-
-	authclient "github.com/openshift/client-go/oauth/clientset/versioned"
-
-	operatorversionedclient "github.com/openshift/client-go/operator/clientset/versioned"
-	operatorinformers "github.com/openshift/client-go/operator/informers/externalversions"
-
-	routesclient "github.com/openshift/client-go/route/clientset/versioned"
-	routesinformers "github.com/openshift/client-go/route/informers/externalversions"
-
-	consolev1client "github.com/openshift/client-go/console/clientset/versioned"
-	consoleinformers "github.com/openshift/client-go/console/informers/externalversions"
 
 	applyoperatorv1 "github.com/openshift/client-go/operator/applyconfigurations/operator/v1"
-
-	telemetry "github.com/openshift/console-operator/pkg/console/telemetry"
 
 	"github.com/go-test/deep"
 	consoleoperator "github.com/openshift/console-operator/pkg/console/operator"
@@ -98,103 +78,16 @@ const tlsGroupPreferencesFeatureGate configv1.FeatureGateName = "TLSGroupPrefere
 
 func RunOperator(ctx context.Context, controllerContext *controllercmd.ControllerContext, options DualAPIOptions) error {
 
-	kubeClient, err := kubernetes.NewForConfig(controllerContext.ProtoKubeConfig)
+	configAPI, err := resolveAPI(controllerContext, options.ConfigKubeconfig)
+	if err != nil {
+		return err
+	}
+	deployAPI, err := resolveAPI(controllerContext, options.DeploymentKubeconfig)
 	if err != nil {
 		return err
 	}
 
-	configClient, err := configclient.NewForConfig(controllerContext.KubeConfig)
-	if err != nil {
-		return err
-	}
-
-	operatorConfigClient, err := operatorversionedclient.NewForConfig(controllerContext.KubeConfig)
-	if err != nil {
-		return err
-	}
-
-	consoleClient, err := consolev1client.NewForConfig(controllerContext.KubeConfig)
-	if err != nil {
-		return err
-	}
-
-	routesClient, err := routesclient.NewForConfig(controllerContext.ProtoKubeConfig)
-	if err != nil {
-		return err
-	}
-
-	oauthClient, err := authclient.NewForConfig(controllerContext.ProtoKubeConfig)
-	if err != nil {
-		return err
-	}
-
-	dynamicClient, err := dynamic.NewForConfig(controllerContext.KubeConfig)
-	if err != nil {
-		return err
-	}
-
-	const resync = 10 * time.Minute
-
-	kubeInformersNamespaced := informers.NewSharedInformerFactoryWithOptions(
-		kubeClient,
-		resync,
-		informers.WithNamespace(api.OpenShiftConsoleNamespace),
-	)
-
-	kubeInformersManagedNamespaced := informers.NewSharedInformerFactoryWithOptions(
-		kubeClient,
-		resync,
-		informers.WithNamespace(api.OpenShiftConfigManagedNamespace),
-	)
-
-	kubeInformersConfigNamespaced := informers.NewSharedInformerFactoryWithOptions(
-		kubeClient,
-		resync,
-		informers.WithNamespace(api.OpenShiftConfigNamespace),
-	)
-
-	kubeInformersOperatorConfigNamespaced := informers.NewSharedInformerFactoryWithOptions(
-		kubeClient,
-		resync,
-		informers.WithNamespace(api.OpenShiftConsoleOperatorNamespace),
-	)
-
-	kubeInformersMonitoringNamespaced := informers.NewSharedInformerFactoryWithOptions(
-		kubeClient,
-		resync,
-		informers.WithNamespace(telemetry.TelemeterClientDeploymentNamespace),
-	)
-
-	//configs are all named "cluster", but our clusteroperator is named "console"
-	configInformers := configinformers.NewSharedInformerFactoryWithOptions(
-		configClient,
-		resync,
-	)
-
-	operatorConfigInformers := operatorinformers.NewSharedInformerFactoryWithOptions(
-		operatorConfigClient,
-		resync,
-	)
-
-	routesInformersNamespaced := routesinformers.NewSharedInformerFactoryWithOptions(
-		routesClient,
-		resync,
-		routesinformers.WithNamespace(api.TargetNamespace),
-	)
-
-	consoleInformers := consoleinformers.NewSharedInformerFactory(
-		consoleClient,
-		resync,
-	)
-
-	operatorClient, dynamicInformers, err := genericoperatorclient.NewClusterScopedOperatorClient(
-		clock.RealClock{},
-		controllerContext.KubeConfig,
-		operatorv1.GroupVersion.WithResource("consoles"),
-		operatorv1.GroupVersion.WithKind("Console"),
-		extractStaticPodOperatorSpec,
-		extractStaticPodOperatorStatus,
-	)
+	cl, err := buildClients(configAPI, deployAPI)
 	if err != nil {
 		return err
 	}
@@ -203,12 +96,12 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	versionGetter := status.NewVersionGetter()
 
-	resourceSyncerInformers, resourceSyncer := getResourceSyncer(controllerContext, kubeClient, operatorClient)
+	resourceSyncerInformers, resourceSyncer := getResourceSyncer(controllerContext, cl.deployKubeClient, cl.operatorClient)
 
 	oauthClientsSwitchedInformer := util.NewSwitchedInformer(ctx,
-		oauthClient,
+		cl.oauthClient,
 		resync,
-		configInformers.Config().V1().Authentications(),
+		cl.configInformers.Config().V1().Authentications(),
 		recorder,
 	)
 
@@ -222,12 +115,12 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	featureGateAccessor := featuregates.NewFeatureGateAccess(
 		desiredVersion, missingVersion,
-		configInformers.Config().V1().ClusterVersions(),
-		configInformers.Config().V1().FeatureGates(),
+		cl.configInformers.Config().V1().ClusterVersions(),
+		cl.configInformers.Config().V1().FeatureGates(),
 		controllerContext.EventRecorder,
 	)
 
-	configInformers.Start(ctx.Done())
+	cl.configInformers.Start(ctx.Done())
 	go featureGateAccessor.Run(ctx)
 
 	select {
@@ -244,18 +137,18 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		return err
 	}
 
-	infrastructureConfig, err := configClient.ConfigV1().Infrastructures().Get(ctx, api.ConfigResourceName, metav1.GetOptions{})
+	infrastructureConfig, err := cl.configClient.ConfigV1().Infrastructures().Get(ctx, api.ConfigResourceName, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
-	clusterVersionConfig, err := configClient.ConfigV1().ClusterVersions().Get(ctx, api.VersionResourceName, metav1.GetOptions{})
+	clusterVersionConfig, err := cl.configClient.ConfigV1().ClusterVersions().Get(ctx, api.VersionResourceName, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
 	ingressDisabled := util.IsExternalControlPlaneWithIngressDisabled(infrastructureConfig, clusterVersionConfig)
 	if ingressDisabled {
 		klog.Info("Ingress capability is disabled in external control plane topology, skipping route and health check controllers")
-		pollAndCallOnIngressEnabled(ctx, configClient, time.Minute*5, func() {
+		pollAndCallOnIngressEnabled(ctx, cl.configClient, time.Minute*5, func() {
 			klog.Info("Ingress capability has been enabled, restarting to start route and health check controllers")
 			syscall.Kill(syscall.Getpid(), syscall.SIGINT)
 		})
@@ -265,103 +158,97 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	consoleOperator := consoleoperator.NewConsoleOperator(
 		ctx,
 		// top level config
-		configClient.ConfigV1(),
-		configInformers,
-		dynamicClient,
-		dynamicInformers,
+		cl.configClient.ConfigV1(),
+		cl.configInformers,
+		cl.dynamicClient,
+		cl.dynamicInformers,
 		// operator
-		operatorClient,
-		operatorConfigClient.OperatorV1(),
-		operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
+		cl.operatorClient,
+		cl.operatorConfigClient.OperatorV1(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
 		// core resources
-		kubeClient.CoreV1(),                 // Secrets, ConfigMaps, Service
-		kubeInformersNamespaced.Core().V1(), // Secrets, ConfigMaps, Service
+		cl.deployKubeClient.CoreV1(),           // Secrets, ConfigMaps, Service
+		cl.kubeInformersNamespaced.Core().V1(), // Secrets, ConfigMaps, Service
 		// deployments
-		kubeClient.AppsV1(),
-		kubeInformersNamespaced.Apps().V1().Deployments(), // Deployments
-		kubeInformersMonitoringNamespaced.Apps().V1().Deployments(),
+		cl.deployKubeClient.AppsV1(),
+		cl.kubeInformersNamespaced.Apps().V1().Deployments(), // Deployments
+		cl.kubeInformersMonitoringNamespaced.Apps().V1().Deployments(),
 		// oauth
 		oauthClientsSwitchedInformer,
 		// routes
-		routesClient.RouteV1(),
-		routesInformersNamespaced.Route().V1().Routes(), // Route
+		cl.routesClient.RouteV1(),
+		cl.routesInformersNamespaced.Route().V1().Routes(), // Route
 		// plugins
-		consoleInformers.Console().V1().ConsolePlugins(),
+		cl.consoleInformers.Console().V1().ConsolePlugins(),
 		// openshift
-		kubeInformersOperatorConfigNamespaced.Core().V1().ConfigMaps(), // openshift-console-operator configMaps
-		kubeInformersConfigNamespaced.Core().V1().ConfigMaps(),         // openshift-config configMaps
-		kubeInformersConfigNamespaced.Core().V1().Secrets(),            // openshift-config secrets
+		cl.kubeInformersOperatorConfigNamespaced.Core().V1().ConfigMaps(), // openshift-console-operator configMaps
+		cl.kubeInformersConfigNamespaced.Core().V1().ConfigMaps(),         // openshift-config configMaps
+		cl.kubeInformersConfigNamespaced.Core().V1().Secrets(),            // openshift-config secrets
 		// openshift managed
-		kubeInformersManagedNamespaced.Core().V1(), // Managed ConfigMaps
+		cl.kubeInformersManagedNamespaced.Core().V1(), // Managed ConfigMaps
 		// event handling
 		versionGetter,
 		recorder,
 		resourceSyncer,
 	)
 
-	apiextensionsClient, err := apiextensionsclient.NewForConfig(controllerContext.KubeConfig)
-	if err != nil {
-		return err
-	}
-	apiextensionsInformers := apiexensionsinformers.NewSharedInformerFactory(apiextensionsClient, resync)
-
 	oauthClientController := oauthclients.NewOAuthClientsController(
-		operatorClient,
-		oauthClient,
-		configInformers.Config().V1().Authentications(),
-		operatorConfigInformers.Operator().V1().Consoles(),
-		routesInformersNamespaced.Route().V1().Routes(),
-		configInformers.Config().V1().Ingresses(),
-		configInformers.Config().V1().Infrastructures(),
-		configInformers.Config().V1().ClusterVersions(),
-		kubeInformersNamespaced.Core().V1().Secrets(),
+		cl.operatorClient,
+		cl.oauthClient,
+		cl.configInformers.Config().V1().Authentications(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.routesInformersNamespaced.Route().V1().Routes(),
+		cl.configInformers.Config().V1().Ingresses(),
+		cl.configInformers.Config().V1().Infrastructures(),
+		cl.configInformers.Config().V1().ClusterVersions(),
+		cl.kubeInformersNamespaced.Core().V1().Secrets(),
 		oauthClientsSwitchedInformer,
 		recorder,
 	)
 
 	oauthClientSecretController := oauthclientsecret.NewOAuthClientSecretController(
-		operatorClient,
-		kubeClient.CoreV1(),
-		configInformers.Config().V1().Authentications(),
-		operatorConfigInformers.Operator().V1().Consoles(),
-		kubeInformersConfigNamespaced.Core().V1().Secrets(),
-		kubeInformersNamespaced.Core().V1().Secrets(),
+		cl.operatorClient,
+		cl.deployKubeClient.CoreV1(),
+		cl.configInformers.Config().V1().Authentications(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.kubeInformersConfigNamespaced.Core().V1().Secrets(),
+		cl.kubeInformersNamespaced.Core().V1().Secrets(),
 		recorder,
 	)
 
 	externalOIDCEnabled := featureGates.Enabled("ExternalOIDC")
 	oidcSetupController := oidcsetup.NewOIDCSetupController(
-		operatorClient,
-		kubeClient.CoreV1(),
-		configInformers.Config().V1().Authentications(),
-		configClient.ConfigV1().Authentications(),
-		operatorConfigInformers.Operator().V1().Consoles(),
-		kubeInformersConfigNamespaced.Core().V1().ConfigMaps(),
-		kubeInformersNamespaced.Core().V1().Secrets(),
-		kubeInformersNamespaced.Core().V1().ConfigMaps(),
-		kubeInformersNamespaced.Apps().V1().Deployments(),
+		cl.operatorClient,
+		cl.deployKubeClient.CoreV1(),
+		cl.configInformers.Config().V1().Authentications(),
+		cl.configClient.ConfigV1().Authentications(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.kubeInformersConfigNamespaced.Core().V1().ConfigMaps(),
+		cl.kubeInformersNamespaced.Core().V1().Secrets(),
+		cl.kubeInformersNamespaced.Core().V1().ConfigMaps(),
+		cl.kubeInformersNamespaced.Apps().V1().Deployments(),
 		externalOIDCEnabled,
 		recorder,
 	)
 
 	cliOIDCClientStatusController := clioidcclientstatus.NewCLIOIDCClientStatusController(
-		operatorClient,
-		configInformers.Config().V1().Authentications(),
-		configClient.ConfigV1().Authentications(),
-		operatorConfigInformers.Operator().V1().Consoles(),
+		cl.operatorClient,
+		cl.configInformers.Config().V1().Authentications(),
+		cl.configClient.ConfigV1().Authentications(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
 		externalOIDCEnabled,
 		recorder,
 	)
 
 	consoleServiceAccountController := serviceaccounts.NewServiceAccountSyncController(
 		// clients
-		operatorClient,
-		configInformers,
+		cl.operatorClient,
+		cl.configInformers,
 		// operator
-		operatorConfigInformers.Operator().V1().Consoles(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
 
-		kubeClient.CoreV1(), // ServiceAccount
-		kubeInformersNamespaced.Core().V1().ServiceAccounts(), // ServiceAccount
+		cl.deployKubeClient.CoreV1(),                             // ServiceAccount
+		cl.kubeInformersNamespaced.Core().V1().ServiceAccounts(), // ServiceAccount
 
 		recorder,
 		api.OpenShiftConsoleServiceAccountName,
@@ -370,13 +257,13 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	downloadsServiceAccountController := serviceaccounts.NewServiceAccountSyncController(
 		// clients
-		operatorClient,
-		configInformers,
+		cl.operatorClient,
+		cl.configInformers,
 		// operator
-		operatorConfigInformers.Operator().V1().Consoles(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
 
-		kubeClient.CoreV1(), // ServiceAccount
-		kubeInformersNamespaced.Core().V1().ServiceAccounts(), // ServiceAccount
+		cl.deployKubeClient.CoreV1(),                             // ServiceAccount
+		cl.kubeInformersNamespaced.Core().V1().ServiceAccounts(), // ServiceAccount
 
 		recorder,
 
@@ -386,28 +273,28 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	downloadsDeploymentController := downloadsdeployment.NewDownloadsDeploymentSyncController(
 		// clients
-		operatorClient,
-		configInformers,
+		cl.operatorClient,
+		cl.configInformers,
 		// operator
-		operatorConfigInformers.Operator().V1().Consoles(),
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
 
-		kubeClient.AppsV1(), // Deployments
-		kubeInformersNamespaced.Apps().V1().Deployments(), // Deployments
+		cl.deployKubeClient.AppsV1(),                         // Deployments
+		cl.kubeInformersNamespaced.Apps().V1().Deployments(), // Deployments
 
 		recorder,
 	)
 
 	cliDownloadsController := clidownloads.NewCLIDownloadsSyncController(
 		// top level config
-		configClient.ConfigV1(),
+		cl.configClient.ConfigV1(),
 		// clients
-		operatorClient,
-		consoleClient.ConsoleV1().ConsoleCLIDownloads(),
+		cl.operatorClient,
+		cl.consoleClient.ConsoleV1().ConsoleCLIDownloads(),
 		// informers
-		operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
-		configInformers, // Config
-		consoleInformers.Console().V1().ConsoleCLIDownloads(), // ConsoleCliDownloads
-		routesInformersNamespaced.Route().V1().Routes(),       // Routes
+		cl.operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
+		cl.configInformers, // Config
+		cl.consoleInformers.Console().V1().ConsoleCLIDownloads(), // ConsoleCliDownloads
+		cl.routesInformersNamespaced.Route().V1().Routes(),       // Routes
 		// events
 		recorder,
 	)
@@ -415,14 +302,14 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	consoleServiceController := service.NewServiceSyncController(
 		api.OpenShiftConsoleServiceName,
 		// top level config
-		configClient.ConfigV1(),
-		configInformers,
+		cl.configClient.ConfigV1(),
+		cl.configInformers,
 		// clients
-		operatorClient,
-		kubeClient.CoreV1(), // only needs to interact with the service resource
+		cl.operatorClient,
+		cl.deployKubeClient.CoreV1(), // only needs to interact with the service resource
 		// informers
-		operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
-		kubeInformersNamespaced.Core().V1().Services(),     // Services
+		cl.operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
+		cl.kubeInformersNamespaced.Core().V1().Services(),     // Services
 		// events
 		recorder,
 	)
@@ -430,14 +317,14 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	downloadsServiceController := service.NewServiceSyncController(
 		api.DownloadsResourceName,
 		// top level config
-		configClient.ConfigV1(),
-		configInformers,
-		operatorClient,
+		cl.configClient.ConfigV1(),
+		cl.configInformers,
+		cl.operatorClient,
 		// clients
-		kubeClient.CoreV1(), // only needs to interact with the service resource
+		cl.deployKubeClient.CoreV1(), // only needs to interact with the service resource
 		// informers
-		operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
-		kubeInformersNamespaced.Core().V1().Services(),     // Services
+		cl.operatorConfigInformers.Operator().V1().Consoles(), // OperatorConfig
+		cl.kubeInformersNamespaced.Core().V1().Services(),     // Services
 		// events
 		recorder,
 	)
@@ -454,15 +341,15 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			// enable health check for console route
 			true,
 			// top level config
-			configInformers,
+			cl.configInformers,
 			// clients
-			operatorClient,
-			routesClient.RouteV1(),
+			cl.operatorClient,
+			cl.routesClient.RouteV1(),
 			// route
-			operatorConfigInformers.Operator().V1().Consoles(),
-			operatorConfigInformers.Operator().V1().IngressControllers(),
-			kubeInformersConfigNamespaced.Core().V1().Secrets(), // `openshift-config` namespace informers
-			routesInformersNamespaced.Route().V1().Routes(),
+			cl.operatorConfigInformers.Operator().V1().Consoles(),
+			cl.operatorConfigInformers.Operator().V1().IngressControllers(),
+			cl.kubeInformersConfigNamespaced.Core().V1().Secrets(), // `openshift-config` namespace informers
+			cl.routesInformersNamespaced.Route().V1().Routes(),
 			// events
 			recorder,
 		)
@@ -472,29 +359,29 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			// disable health check for console route
 			false,
 			// top level config
-			configInformers,
+			cl.configInformers,
 			// clients
-			operatorClient,
-			routesClient.RouteV1(),
+			cl.operatorClient,
+			cl.routesClient.RouteV1(),
 			// route
-			operatorConfigInformers.Operator().V1().Consoles(),
-			operatorConfigInformers.Operator().V1().IngressControllers(),
-			kubeInformersConfigNamespaced.Core().V1().Secrets(), // `openshift-config` namespace informers
-			routesInformersNamespaced.Route().V1().Routes(),
+			cl.operatorConfigInformers.Operator().V1().Consoles(),
+			cl.operatorConfigInformers.Operator().V1().IngressControllers(),
+			cl.kubeInformersConfigNamespaced.Core().V1().Secrets(), // `openshift-config` namespace informers
+			cl.routesInformersNamespaced.Route().V1().Routes(),
 			// events
 			recorder,
 		)
 
 		consoleRouteHealthCheckController = healthcheck.NewHealthCheckController(
 			// top level config
-			configClient.ConfigV1(),
+			cl.configClient.ConfigV1(),
 			// clients
-			operatorClient,
+			cl.operatorClient,
 			// route
-			operatorConfigInformers.Operator().V1().Consoles(),
-			configInformers,                     // Config
-			kubeInformersNamespaced.Core().V1(), // `openshift-console` namespace informers
-			routesInformersNamespaced.Route().V1().Routes(),
+			cl.operatorConfigInformers.Operator().V1().Consoles(),
+			cl.configInformers,                     // Config
+			cl.kubeInformersNamespaced.Core().V1(), // `openshift-console` namespace informers
+			cl.routesInformersNamespaced.Route().V1().Routes(),
 			// events
 			recorder,
 		)
@@ -502,11 +389,11 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	upgradeNotificationController := upgradenotification.NewUpgradeNotificationController(
 		// top level config
-		configInformers,
+		cl.configInformers,
 		// clients
-		operatorClient,
-		operatorConfigInformers.Operator().V1().Consoles(),
-		consoleClient.ConsoleV1().ConsoleNotifications(),
+		cl.operatorClient,
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.consoleClient.ConsoleV1().ConsoleNotifications(),
 		//events
 		recorder,
 	)
@@ -532,11 +419,11 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			{Group: rbacv1.GroupName, Resource: clusterRoleResource, Name: api.ConsoleExtensionsReaderRoleName},
 		},
 		// clusteroperator client
-		configClient.ConfigV1(),
+		cl.configClient.ConfigV1(),
 		// cluster operator informer
-		configInformers.Config().V1().ClusterOperators(),
+		cl.configInformers.Config().V1().ClusterOperators(),
 		// operator client
-		operatorClient,
+		cl.operatorClient,
 		versionRecorder,
 		controllerContext.EventRecorder,
 		clock.RealClock{},
@@ -548,7 +435,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	// Deduplicate related objects
 	clusterOperatorStatus.WithRelatedObjectsFunc(func() (bool, []configv1.ObjectReference) {
 		relatedObjects := []configv1.ObjectReference{}
-		consolePlugins, err := consoleClient.ConsoleV1().ConsolePlugins().List(ctx, metav1.ListOptions{})
+		consolePlugins, err := cl.consoleClient.ConsoleV1().ConsolePlugins().List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return false, nil
 		}
@@ -577,7 +464,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			}
 		}
 
-		authn, err := configInformers.Config().V1().Authentications().Lister().Get("cluster")
+		authn, err := cl.configInformers.Config().V1().Authentications().Lister().Get("cluster")
 		if err != nil {
 			return false, nil
 		}
@@ -619,29 +506,33 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			"DefaultRouteSyncProgressing",
 			"ODODownloadsSyncDegraded",
 		},
-		operatorClient,
+		cl.operatorClient,
 		controllerContext.EventRecorder,
 	)
 
-	migrationCleanupController := migration.NewMigrationCleanupController(
-		kubeClient,
-		recorder,
-	)
-
-	// instantiate pdb client
-	policyClient, err := policyv1client.NewForConfig(controllerContext.KubeConfig)
+	// The migration cleanup controller deletes resources in the operator's
+	// own namespace on the cluster the pod runs in. That cluster is not
+	// necessarily reachable through the deployment kubeconfig, and the
+	// dual-mode deployment Role does not cover the operator namespace, so it
+	// keeps using the pod's own in-cluster config.
+	migrationKubeClient, err := kubernetes.NewForConfig(controllerContext.ProtoKubeConfig)
 	if err != nil {
 		return err
 	}
 
+	migrationCleanupController := migration.NewMigrationCleanupController(
+		migrationKubeClient,
+		recorder,
+	)
+
 	consolePDBController := pdb.NewPodDisruptionBudgetController(
 		api.OpenShiftConsoleName,
 		// clients
-		operatorClient,
-		operatorConfigInformers.Operator().V1().Consoles(),
-		policyClient,
+		cl.operatorClient,
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.policyClient,
 		// informers
-		kubeInformersNamespaced.Policy().V1().PodDisruptionBudgets(),
+		cl.kubeInformersNamespaced.Policy().V1().PodDisruptionBudgets(),
 		//events
 		recorder,
 	)
@@ -649,33 +540,33 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	downloadsPDBController := pdb.NewPodDisruptionBudgetController(
 		api.DownloadsResourceName,
 		// clients
-		operatorClient,
-		operatorConfigInformers.Operator().V1().Consoles(),
-		policyClient,
+		cl.operatorClient,
+		cl.operatorConfigInformers.Operator().V1().Consoles(),
+		cl.policyClient,
 		// informers
-		kubeInformersNamespaced.Policy().V1().PodDisruptionBudgets(),
+		cl.kubeInformersNamespaced.Policy().V1().PodDisruptionBudgets(),
 		//events
 		recorder,
 	)
 
 	// Create the StorageVersionMigration controller
 	storageversionmigrationController := storageversionmigration.NewStorageVersionMigrationController(
-		operatorClient,
-		dynamicClient,
-		dynamicInformers,
+		cl.operatorClient,
+		cl.dynamicClient,
+		cl.dynamicInformers,
 		recorder,
 	)
 
-	configUpgradeableController := unsupportedconfigoverridescontroller.NewUnsupportedConfigOverridesController("UnsupportedConfigOverridesController", operatorClient, controllerContext.EventRecorder)
-	logLevelController := loglevel.NewClusterOperatorLoggingController(operatorClient, controllerContext.EventRecorder)
-	managementStateController := managementstatecontroller.NewOperatorManagementStateController(api.ClusterOperatorName, operatorClient, controllerContext.EventRecorder)
+	configUpgradeableController := unsupportedconfigoverridescontroller.NewUnsupportedConfigOverridesController("UnsupportedConfigOverridesController", cl.operatorClient, controllerContext.EventRecorder)
+	logLevelController := loglevel.NewClusterOperatorLoggingController(cl.operatorClient, controllerContext.EventRecorder)
+	managementStateController := managementstatecontroller.NewOperatorManagementStateController(api.ClusterOperatorName, cl.operatorClient, controllerContext.EventRecorder)
 
 	// Config observer watches APIServer and writes TLS config to Console CR's observedConfig.
 	// tlsGroups is gated on the TLSGroupPreferences feature gate; FIPS mode is resolved once
 	// here since it is an immutable property of the node's kernel.
 	configObserver := configobservercontroller.NewConfigObserver(
-		operatorClient,
-		configInformers,
+		cl.operatorClient,
+		cl.configInformers,
 		resourceSyncer,
 		recorder,
 		featureGates.Enabled(tlsGroupPreferencesFeatureGate),
@@ -685,18 +576,18 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	for _, informer := range []interface {
 		Start(stopCh <-chan struct{})
 	}{
-		apiextensionsInformers,
-		configInformers,
-		kubeInformersNamespaced,
-		kubeInformersConfigNamespaced,
-		kubeInformersManagedNamespaced,
-		kubeInformersMonitoringNamespaced,
-		kubeInformersOperatorConfigNamespaced,
+		cl.apiextensionsInformers,
+		cl.configInformers,
+		cl.kubeInformersNamespaced,
+		cl.kubeInformersConfigNamespaced,
+		cl.kubeInformersManagedNamespaced,
+		cl.kubeInformersMonitoringNamespaced,
+		cl.kubeInformersOperatorConfigNamespaced,
 		resourceSyncerInformers,
-		operatorConfigInformers,
-		consoleInformers,
-		routesInformersNamespaced,
-		dynamicInformers,
+		cl.operatorConfigInformers,
+		cl.consoleInformers,
+		cl.routesInformersNamespaced,
+		cl.dynamicInformers,
 		oauthClientsSwitchedInformer,
 	} {
 		informer.Start(ctx.Done())
