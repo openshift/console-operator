@@ -65,7 +65,10 @@ Deployment API (operand workloads, all in `openshift-console`):
   objects but Routes are exposure objects on the deployment cluster; whoever
   deploys the operand there owns its Routes (the HyperShift control-plane
   operator does). The deployment API therefore does not need
-  `route.openshift.io` RBAC.
+  `route.openshift.io` RBAC. Because no route controller computes the
+  console URL anymore, `spec.ingress.consoleURL` on the Console CR must be
+  set by the deployer — without it the main sync loop exits early and no
+  operand is applied.
 - **telemetry-config** is read from the config cluster's
   `openshift-console-operator` namespace. Dual-mode deployments wanting
   telemetry must provide it there.
