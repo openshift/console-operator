@@ -130,7 +130,11 @@ while applying the operand workloads next to your editor — no image build
 and deploy cycle. The deployment side still has to serve the core API groups
 the operand uses plus a readable `route.openshift.io` (a CRD is enough —
 the route controllers are disabled, but three controllers still *watch*
-Routes), so a plain kube cluster works with the route CRD installed.
+Routes), so a plain kube cluster works with the route CRD installed. On a
+plain kube cluster you must also provide the `console-serving-cert` TLS
+secret in `openshift-console` yourself (normally the service-ca operator
+creates it from the Service annotation): the sync loop blocks on that
+secret before applying the Deployment.
 
 ## Example RBAC
 

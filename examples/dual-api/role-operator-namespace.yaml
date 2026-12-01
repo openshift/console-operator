@@ -20,10 +20,16 @@ rules:
   - ""
   resources:
   - events
-  - pods
   verbs:
   - create
   - patch
+# library-go's builder reads pods and their owning replicasets to resolve the
+# component owner reference for event recording
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
   - get
   - list
 - apiGroups:
@@ -32,17 +38,44 @@ rules:
   - replicasets
   verbs:
   - get
+# migration cleanup, restricted to the 4.16 -> 4.xx conversion-webhook
+# leftovers it actually deletes (pkg/console/controllers/migration)
 - apiGroups:
   - apps
   resources:
   - deployments
+  resourceNames:
+  - console-conversion-webhook
   verbs:
   - delete
 - apiGroups:
   - ""
   resources:
   - services
-  - secrets
-  - configmaps
+  resourceNames:
+  - webhook
   verbs:
   - delete
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - webhook-serving-cert
+  verbs:
+  - delete
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: console-operator
+  namespace: openshift-console-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: console-operator
+subjects:
+# the identity the operator pod runs as on the deployment cluster
+- kind: ServiceAccount
+  name: console-operator
+  namespace: openshift-console-operator
