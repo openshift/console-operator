@@ -1,0 +1,57 @@
+# Example RBAC for dual-API mode.
+#
+# Namespaced Role for the DEPLOYMENT cluster: everything the operator needs
+# to apply and observe the console operand in openshift-console. Routes are
+# deliberately excluded because the route and health-check controllers are
+# disabled in dual mode and the deployment cluster's deployer owns Routes.
+#
+# Not part of the CVO payload. The config cluster needs the existing payload
+# ClusterRoles bound to the --config-kubeconfig identity (they already
+# include cluster-scoped Node list/watch for the config-side informer).
+#
+# Mirrors the cluster-network-operator's management-side role pattern.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: console-operator-operand
+  namespace: openshift-console
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - services
+  - configmaps
+  - secrets
+  - serviceaccounts
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - delete
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - delete
+  - patch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - delete
+  - patch
