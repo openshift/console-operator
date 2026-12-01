@@ -2,6 +2,7 @@ package starter
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 	fakeconfigclient "github.com/openshift/client-go/config/clientset/versioned/fake"
 	"github.com/openshift/console-operator/pkg/api"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
+	"github.com/openshift/library-go/pkg/controller/factory"
 	"github.com/openshift/library-go/pkg/operator/events"
 	v1helpers "github.com/openshift/library-go/pkg/operator/v1helpers"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
@@ -34,7 +37,7 @@ func TestGetResourceSyncerInformersCacheSync(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	resourceSyncerInformers, _ := getResourceSyncer(controllerCtx, kubeClient, operatorClient)
+	resourceSyncerInformers, _ := getResourceSyncer(controllerCtx, kubeClient, kubeClient, false, operatorClient)
 	resourceSyncerInformers.Start(ctx.Done())
 
 	// Verify that ConfigMap and Secret informers for all resource syncer namespaces
@@ -157,4 +160,87 @@ func TestPollAndCallOnIngressEnabled(t *testing.T) {
 			t.Fatal("timed out waiting for callback after ingress was enabled")
 		}
 	})
+}
+
+// In dual mode the resource syncer must copy the static sync sources from
+// the config API's openshift-config-managed into the deployment API's
+// operand namespace (the integrated-OAuth path blocks on
+// oauth-serving-cert, so gating these syncs is not an option).
+func TestGetResourceSyncerDualModeSyncsAcrossAPIs(t *testing.T) {
+	oauthServingCert := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: api.OAuthServingCertConfigMapName, Namespace: api.OpenShiftConfigManagedNamespace},
+		Data:       map[string]string{"ca-bundle.crt": "oauth-serving-cert-bundle"},
+	}
+	defaultIngressCert := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: api.DefaultIngressCertConfigMapName, Namespace: api.OpenShiftConfigManagedNamespace},
+		Data:       map[string]string{"ca-bundle.crt": "default-ingress-cert-bundle"},
+	}
+	configKubeClient := fake.NewSimpleClientset(oauthServingCert, defaultIngressCert)
+	deployKubeClient := fake.NewSimpleClientset()
+
+	operatorClient := v1helpers.NewFakeOperatorClient(
+		&operatorv1.OperatorSpec{ManagementState: operatorv1.Managed},
+		&operatorv1.OperatorStatus{},
+		nil,
+	)
+	recorder := events.NewInMemoryRecorder("test", clocktesting.NewFakePassiveClock(time.Now()))
+	controllerCtx := &controllercmd.ControllerContext{
+		EventRecorder: recorder,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	resourceSyncerInformers, resourceSyncer := getResourceSyncer(controllerCtx, configKubeClient, deployKubeClient, true, operatorClient)
+	resourceSyncerInformers.Start(ctx.Done())
+
+	// wait for the informer caches backing the sync rules to populate
+	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (done bool, err error) {
+		for _, ns := range []string{api.OpenShiftConfigNamespace, api.OpenShiftConsoleNamespace, api.OpenShiftConfigManagedNamespace} {
+			inf := resourceSyncerInformers.InformersFor(ns)
+			if inf == nil {
+				return false, fmt.Errorf("no informers for namespace %q", ns)
+			}
+			if !inf.Core().V1().ConfigMaps().Informer().HasSynced() {
+				return false, nil
+			}
+			if !inf.Core().V1().Secrets().Informer().HasSynced() {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("resource syncer informers failed to sync caches: %v", err)
+	}
+
+	if err := startStaticResourceSyncing(resourceSyncer); err != nil {
+		t.Fatalf("failed to register static sync rules: %v", err)
+	}
+	if err := resourceSyncer.Sync(ctx, factory.NewSyncContext("test", recorder)); err != nil {
+		t.Fatalf("resource syncer sync failed: %v", err)
+	}
+
+	// both configmaps must land in the deployment API's operand namespace
+	for _, cm := range []struct {
+		name string
+		data string
+	}{
+		{api.OAuthServingCertConfigMapName, "oauth-serving-cert-bundle"},
+		{api.DefaultIngressCertConfigMapName, "default-ingress-cert-bundle"},
+	} {
+		copied, err := deployKubeClient.CoreV1().ConfigMaps(api.OpenShiftConsoleNamespace).Get(ctx, cm.name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("configmap %s missing on the deployment side: %v", cm.name, err)
+		}
+		if got := copied.Data["ca-bundle.crt"]; got != cm.data {
+			t.Errorf("configmap %s ca-bundle.crt = %q, want %q", cm.name, got, cm.data)
+		}
+
+		// and must not land in the config API's operand namespace
+		_, err = configKubeClient.CoreV1().ConfigMaps(api.OpenShiftConsoleNamespace).Get(ctx, cm.name, metav1.GetOptions{})
+		if err == nil {
+			t.Errorf("configmap %s leaked to the config side operand namespace", cm.name)
+		}
+	}
 }

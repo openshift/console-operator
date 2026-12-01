@@ -16,11 +16,20 @@ import (
 
 func NewOperator() *cobra.Command {
 
+	var configKubeconfig, deploymentKubeconfig string
+
 	cmd := controllercmd.
 		NewControllerCommandConfig(
 			"console-operator",
 			version.Get(),
-			starter.RunOperator,
+			// forward the dual-API flags to the starter while preserving
+			// library-go's RunOperator callback signature
+			func(ctx context.Context, controllerContext *controllercmd.ControllerContext) error {
+				return starter.RunOperator(ctx, controllerContext, starter.DualAPIOptions{
+					ConfigKubeconfig:     configKubeconfig,
+					DeploymentKubeconfig: deploymentKubeconfig,
+				})
+			},
 			clock.RealClock{}).
 		NewCommandWithContext(context.TODO())
 	cmd.Use = "operator"
@@ -30,5 +39,9 @@ func NewOperator() *cobra.Command {
 	// https://github.com/spf13/cobra#create-rootcmd
 	cmd.Long = `An Operator for a web console for OpenShift.
 				`
+	cmd.Flags().StringVar(&configKubeconfig, "config-kubeconfig", "",
+		"Path to a kubeconfig file for the API server serving custom resources and cluster configuration. Empty uses the in-cluster configuration.")
+	cmd.Flags().StringVar(&deploymentKubeconfig, "deployment-kubeconfig", "",
+		"Path to a kubeconfig file for the API server receiving the console operand workloads. Empty uses the in-cluster configuration.")
 	return cmd
 }
