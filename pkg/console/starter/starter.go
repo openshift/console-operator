@@ -81,11 +81,7 @@ const tlsGroupPreferencesFeatureGate configv1.FeatureGateName = "TLSGroupPrefere
 
 func RunOperator(ctx context.Context, controllerContext *controllercmd.ControllerContext, options DualAPIOptions) error {
 
-	configAPI, err := resolveAPI(controllerContext, options.ConfigKubeconfig)
-	if err != nil {
-		return err
-	}
-	deployAPI, err := resolveAPI(controllerContext, options.DeploymentKubeconfig)
+	configAPI, deployAPI, err := resolveAPIs(controllerContext, options)
 	if err != nil {
 		return err
 	}
@@ -158,10 +154,14 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	ingressDisabled := util.IsExternalControlPlaneWithIngressDisabled(infrastructureConfig, clusterVersionConfig)
 	if ingressDisabled {
 		klog.Info("Ingress capability is disabled in external control plane topology, skipping route and health check controllers")
-		pollAndCallOnIngressEnabled(ctx, cl.configClient, time.Minute*5, func() {
-			klog.Info("Ingress capability has been enabled, restarting to start route and health check controllers")
-			syscall.Kill(syscall.Getpid(), syscall.SIGINT)
-		})
+		// in dual mode the route controllers stay disabled regardless, so
+		// there is nothing to restart for when ingress becomes enabled
+		if !cl.dualMode {
+			pollAndCallOnIngressEnabled(ctx, cl.configClient, time.Minute*5, func() {
+				klog.Info("Ingress capability has been enabled, restarting to start route and health check controllers")
+				syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+			})
+		}
 	}
 
 	// TODO: rearrange these into informer,client pairs, NOT separated.
@@ -514,32 +514,43 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	})
 
 	// NOTE: be sure to uncomment the .Run() below if using this
+	staleConditions := []string{
+		// If a condition is removed, we need to add it here for at least
+		// one release to ensure the operator does not permanently wedge.
+		// Please do something like the following:
+		//
+		// example: in 4.x.x we removed FooDegraded condition and can remove
+		// this in 4.x+1:
+		// "FooDegraded",
+		//
+		// in 4.8 we removed DonwloadsDeploymentSyncDegraded and can remove this in 4.9
+		// "DonwloadsDeploymentSyncDegraded",
+		// in 4.9 we replaced DefaultIngressCertValidation with OAuthServingCertValidation and can remove this in 4.10
+		// "DefaultIngressCertValidation",
+		// in 4.13 we are removing CustomRouteSync and DefaultRouteSync
+		// we are need to backport the removal of these conditions all the way down to 4.10
+		// since we only remove them in https://github.com/openshift/console-operator/pull/662
+		// and its causing upgrade issues to the customers
+		// in 4.20 we removed ODOConsoleCLIDownloads and can remove ODODownloadsSyncDegraded in 4.21
+		"CustomRouteSyncDegraded",
+		"CustomRouteSyncProgressing",
+		"DefaultRouteSyncDegraded",
+		"DefaultRouteSyncProgressing",
+		"ODODownloadsSyncDegraded",
+	}
+	if cl.dualMode {
+		// the health-check controller does not run in dual mode; without
+		// this, a RouteHealth condition stored before the switch would keep
+		// ClusterOperator/console Degraded forever
+		staleConditions = append(staleConditions,
+			"RouteHealthDegraded",
+			"RouteHealthProgressing",
+			"RouteHealthAvailable",
+		)
+	}
 	staleConditionsController := staleconditions.NewRemoveStaleConditionsController(
 		"RemoveStaleConditionsController",
-		[]string{
-			// If a condition is removed, we need to add it here for at least
-			// one release to ensure the operator does not permanently wedge.
-			// Please do something like the following:
-			//
-			// example: in 4.x.x we removed FooDegraded condition and can remove
-			// this in 4.x+1:
-			// "FooDegraded",
-			//
-			// in 4.8 we removed DonwloadsDeploymentSyncDegraded and can remove this in 4.9
-			// "DonwloadsDeploymentSyncDegraded",
-			// in 4.9 we replaced DefaultIngressCertValidation with OAuthServingCertValidation and can remove this in 4.10
-			// "DefaultIngressCertValidation",
-			// in 4.13 we are removing CustomRouteSync and DefaultRouteSync
-			// we are need to backport the removal of these conditions all the way down to 4.10
-			// since we only remove them in https://github.com/openshift/console-operator/pull/662
-			// and its causing upgrade issues to the customers
-			// in 4.20 we removed ODOConsoleCLIDownloads and can remove ODODownloadsSyncDegraded in 4.21
-			"CustomRouteSyncDegraded",
-			"CustomRouteSyncProgressing",
-			"DefaultRouteSyncDegraded",
-			"DefaultRouteSyncProgressing",
-			"ODODownloadsSyncDegraded",
-		},
+		staleConditions,
 		cl.operatorClient,
 		controllerContext.EventRecorder,
 	)

@@ -2,8 +2,11 @@
 #
 # Namespaced Role for the DEPLOYMENT cluster: everything the operator needs
 # to apply and observe the console operand in openshift-console. Routes are
-# deliberately excluded because the route and health-check controllers are
-# disabled in dual mode and the deployment cluster's deployer owns Routes.
+# read-only: the route and health-check controllers are disabled in dual
+# mode and the deployment cluster's deployer owns Routes, but the console
+# operator, OAuthClients and CLI-downloads controllers still watch Routes
+# for hostname discovery, and a controller whose informer cannot sync exits
+# the process after its cache-sync timeout.
 #
 # Not part of the CVO payload. The config cluster needs the existing payload
 # ClusterRoles bound to the --config-kubeconfig identity (they already
@@ -43,6 +46,14 @@ rules:
   - update
   - delete
   - patch
+- apiGroups:
+  - route.openshift.io
+  resources:
+  - routes
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - policy
   resources:

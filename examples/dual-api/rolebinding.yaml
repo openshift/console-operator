@@ -2,8 +2,9 @@
 #
 # Binds the operand Role to the identity used by --deployment-kubeconfig.
 # Replace `console-operator-remote` with the user or group the kubeconfig
-# authenticates as (in-cluster kubeconfigs authenticate as a ServiceAccount;
-# remote ones commonly as a user or group).
+# authenticates as, and set `kind` to match: `User` for a username, `Group`
+# for a group (Kubernetes treats the subject kinds as distinct — changing
+# only the name leaves the binding selecting a username).
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:

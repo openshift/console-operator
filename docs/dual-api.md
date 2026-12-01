@@ -64,8 +64,12 @@ Deployment API (operand workloads, all in `openshift-console`):
   certificates derive from config-side `Ingress` and `IngressController`
   objects but Routes are exposure objects on the deployment cluster; whoever
   deploys the operand there owns its Routes (the HyperShift control-plane
-  operator does). The deployment API therefore does not need
-  `route.openshift.io` RBAC. Because no route controller computes the
+  operator does). No Routes are created or updated in dual mode, but the
+  deployment identity still needs **read-only** `route.openshift.io`
+  access (`get`/`list`/`watch` in the operand namespace): the console
+  operator, OAuthClients and CLI-downloads controllers watch Routes to
+  discover hostnames, and a controller whose informer cannot sync exits the
+  process after its cache-sync timeout. Because no route controller computes the
   console URL anymore, `spec.ingress.consoleURL` on the Console CR must be
   set by the deployer — without it the main sync loop exits early and no
   operand is applied.
@@ -94,9 +98,27 @@ Deployment API (operand workloads, all in `openshift-console`):
 
 ## Rollback
 
-Remove both flags from the operator Deployment's args. The operator reverts
-to single-cluster operation; no data migration is needed (operands live on
-the deployment API, CRs and status on the config API; nothing moves).
+Remove both flags from the operator Deployment's args. What that alone
+achieves depends on the topology:
+
+- **Both APIs were the same cluster** (e.g. the local development setup):
+  removing the flags is sufficient. The operator keeps managing the same
+  objects and re-adds owner references on the next apply.
+- **The deployment API was a separate cluster**: removing the flags makes
+  the operator reconcile operands on its own cluster only. It does **not**
+  adopt, migrate or clean up the operands on the remote deployment cluster.
+  To retire them, first set the Console CR's `managementState` to `Removed`
+  while still in dual mode (the operator deletes the operands from the
+  deployment API), then remove the flags and set `managementState` back to
+  `Managed`.
+
+Operand objects that already carry a Console owner reference from a
+previous single-API deployment keep it: the apply merge preserves existing
+references when the desired list is empty (the serviceaccounts controller
+and the OIDC CA copy strip theirs explicitly). If the referenced Console CR
+does not exist on the deployment cluster, its garbage collector removes
+such dependents once and the operator recreates them without owner
+references.
 
 ## Developer workflow
 
@@ -105,14 +127,15 @@ point `--config-kubeconfig` at a remote OpenShift cluster (with the payload
 ClusterRoles bound to that kubeconfig's identity) and leave the deployment
 side on a local cluster, and the operator reconciles real cluster config
 while applying the operand workloads next to your editor — no image build
-and deploy cycle. Because dual mode disables the route and health-check
-controllers, the deployment side does not have to serve
-`route.openshift.io`; a plain kube cluster works for the operand side.
+and deploy cycle. The deployment side still has to serve the core API groups
+the operand uses plus a readable `route.openshift.io` (a CRD is enough —
+the route controllers are disabled, but three controllers still *watch*
+Routes), so a plain kube cluster works with the route CRD installed.
 
 ## Example RBAC
 
 See `examples/dual-api/` for a namespaced Role for the deployment cluster
-covering the operand kinds (Routes are deliberately excluded). The config
+covering the operand kinds plus read-only Route access. The config
 cluster needs the existing payload ClusterRoles bound to the kubeconfig's
 identity, which already include cluster-scoped Node list/watch for the
 config-side informer.

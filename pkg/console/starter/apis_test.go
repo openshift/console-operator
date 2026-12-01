@@ -110,3 +110,44 @@ func TestResolveAPIMissingFileFails(t *testing.T) {
 		t.Fatal("expected an error for a missing kubeconfig file")
 	}
 }
+
+func TestResolveAPIsSameKubeconfigFileStaysSingleMode(t *testing.T) {
+	kubeconfigPath := writeKubeconfig(t, "https://same-cluster.example.com:6443")
+	controllerContext := &controllercmd.ControllerContext{}
+
+	configAPI, deployAPI, err := resolveAPIs(controllerContext, DualAPIOptions{
+		ConfigKubeconfig:     kubeconfigPath,
+		DeploymentKubeconfig: kubeconfigPath,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// one shared load: the pairs are the same objects, so buildClients keeps
+	// single mode and aliases the kube clients
+	if configAPI.json != deployAPI.json || configAPI.proto != deployAPI.proto {
+		t.Error("both flags naming the same kubeconfig resolved to separate config objects")
+	}
+
+	// one flag set, other empty: different configs, dual mode
+	configAPI, deployAPI, err = resolveAPIs(controllerContext, DualAPIOptions{
+		ConfigKubeconfig: kubeconfigPath,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if configAPI.json == deployAPI.json {
+		t.Error("expected different config objects with only one flag set")
+	}
+
+	// neither flag set: the controllerContext pointers, unchanged
+	jsonConfig := &rest.Config{Host: "https://in-cluster.example.com:6443"}
+	protoConfig := rest.CopyConfig(jsonConfig)
+	controllerContext = &controllercmd.ControllerContext{KubeConfig: jsonConfig, ProtoKubeConfig: protoConfig}
+	configAPI, deployAPI, err = resolveAPIs(controllerContext, DualAPIOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if configAPI.json != jsonConfig || deployAPI.json != jsonConfig || configAPI.proto != protoConfig || deployAPI.proto != protoConfig {
+		t.Error("unset flags must pass the controllerContext config pointers to both sides")
+	}
+}

@@ -34,6 +34,26 @@ type apiPair struct {
 	proto *rest.Config
 }
 
+// resolveAPIs resolves both kubeconfig flags. When both flags name the same
+// path the file is loaded once and the result is shared, so pointing both
+// flags at one kubeconfig stays in single mode (the pointer comparison in
+// buildClients sees one shared pair instead of two separate loads of the
+// same file).
+func resolveAPIs(controllerContext *controllercmd.ControllerContext, options DualAPIOptions) (apiPair, apiPair, error) {
+	configAPI, err := resolveAPI(controllerContext, options.ConfigKubeconfig)
+	if err != nil {
+		return apiPair{}, apiPair{}, err
+	}
+	if options.DeploymentKubeconfig == options.ConfigKubeconfig {
+		return configAPI, configAPI, nil
+	}
+	deployAPI, err := resolveAPI(controllerContext, options.DeploymentKubeconfig)
+	if err != nil {
+		return apiPair{}, apiPair{}, err
+	}
+	return configAPI, deployAPI, nil
+}
+
 // resolveAPI returns the REST configs for one API side. An empty
 // kubeconfigPath keeps the controllerContext configs (default identity).
 // Otherwise the kubeconfig file is loaded and a protobuf variant is derived
