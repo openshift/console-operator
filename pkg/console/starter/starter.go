@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
@@ -41,6 +42,7 @@ import (
 	"github.com/openshift/console-operator/pkg/console/controllers/storageversionmigration"
 	upgradenotification "github.com/openshift/console-operator/pkg/console/controllers/upgradenotification"
 	"github.com/openshift/console-operator/pkg/console/controllers/util"
+	subresourceutil "github.com/openshift/console-operator/pkg/console/subresource/util"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	"github.com/openshift/library-go/pkg/operator/managementstatecontroller"
@@ -91,6 +93,13 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	if err != nil {
 		return err
 	}
+
+	// In dual mode the operand objects are applied to a different cluster
+	// than the one hosting the Console CR: the CR's UID is meaningless there
+	// and the deployment cluster's garbage collector would treat the
+	// dependents as orphans to delete, so operand objects carry no owner
+	// references.
+	subresourceutil.SetOwnerRefsEnabled(!cl.dualMode)
 
 	recorder := controllerContext.EventRecorder
 
@@ -220,9 +229,22 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	)
 
 	externalOIDCEnabled := featureGates.Enabled("ExternalOIDC")
+	// The oidcsetup controller copies the OIDC provider CA from a config
+	// namespace into the operand namespace through
+	// resourceapply.SyncPartialConfigMap, which does a live Get on the source
+	// namespace. In dual mode a namespace-routing getter keeps the source
+	// read on the config API and the target apply on the deployment API; in
+	// single mode the shared client is passed through unchanged.
+	oidcConfigMapClient := corev1client.ConfigMapsGetter(cl.deployKubeClient.CoreV1())
+	if cl.dualMode {
+		oidcConfigMapClient = routingConfigMapsGetter{
+			config: cl.configKubeClient.CoreV1(),
+			deploy: cl.deployKubeClient.CoreV1(),
+		}
+	}
 	oidcSetupController := oidcsetup.NewOIDCSetupController(
 		cl.operatorClient,
-		cl.deployKubeClient.CoreV1(),
+		oidcConfigMapClient,
 		cl.configInformers.Config().V1().Authentications(),
 		cl.configClient.ConfigV1().Authentications(),
 		cl.operatorConfigInformers.Operator().V1().Consoles(),
@@ -338,7 +360,15 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	var consoleRouteHealthCheckController interface {
 		Run(ctx context.Context, workers int)
 	}
-	if !ingressDisabled {
+	// dual-API mode: the deployer of the deployment cluster owns Routes, and
+	// route hostnames and certificates derive from config-side Ingress and
+	// IngressController objects, which would produce wrong routes and a
+	// failing health check on the deployment cluster
+	skipRouteControllers := ingressDisabled || cl.dualMode
+	if cl.dualMode {
+		klog.Info("dual-API mode: route and health-check controllers are disabled, the deployment cluster's operator owns Routes")
+	}
+	if !skipRouteControllers {
 		consoleRouteController = route.NewRouteSyncController(
 			api.OpenShiftConsoleRouteName,
 			// enable health check for console route
@@ -623,7 +653,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		staleConditionsController,
 		storageversionmigrationController,
 	}
-	if !ingressDisabled {
+	if !skipRouteControllers {
 		controllers = append(controllers,
 			consoleRouteController,
 			downloadsRouteController,

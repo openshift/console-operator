@@ -212,13 +212,20 @@ func (c *oidcSetupController) syncAuthTypeOIDC(ctx context.Context, authnConfig 
 			return fmt.Errorf("failed to get the CA configMap %q configured for the OIDC provider %q: %w", caCMName, oidcProvider.Name, err)
 		}
 
+		// in dual-API mode OwnerRefFrom returns nil and the copied CA
+		// configmap carries no owner reference
+		var ownerRefs []metav1.OwnerReference
+		if ownerRef := utilsub.OwnerRefFrom(operatorConfig); ownerRef != nil {
+			ownerRefs = []metav1.OwnerReference{*ownerRef}
+		}
+
 		_, _, err = resourceapply.SyncPartialConfigMap(ctx,
 			c.configMapClient,
 			recorder,
 			caCM.Namespace, caCM.Name,
 			api.TargetNamespace, caCM.Name,
 			sets.New[string]("ca-bundle.crt"),
-			[]metav1.OwnerReference{*utilsub.OwnerRefFrom(operatorConfig)})
+			ownerRefs)
 		if err != nil {
 			return fmt.Errorf("failed to sync the provider's CA configMap: %w", err)
 		}
