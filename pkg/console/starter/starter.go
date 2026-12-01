@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/klog/v2"
@@ -105,7 +106,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	versionGetter := status.NewVersionGetter()
 
-	resourceSyncerInformers, resourceSyncer := getResourceSyncer(controllerContext, cl.deployKubeClient, cl.operatorClient)
+	resourceSyncerInformers, resourceSyncer := getResourceSyncer(controllerContext, cl.configKubeClient, cl.deployKubeClient, cl.dualMode, cl.operatorClient)
 
 	oauthClientsSwitchedInformer := util.NewSwitchedInformer(ctx,
 		cl.oauthClient,
@@ -690,19 +691,53 @@ func startStaticResourceSyncing(resourceSyncer *resourcesynccontroller.ResourceS
 	)
 }
 
-func getResourceSyncer(controllerContext *controllercmd.ControllerContext, kubeClient kubernetes.Interface, operatorClient v1helpers.OperatorClient) (v1helpers.KubeInformersForNamespaces, *resourcesynccontroller.ResourceSyncController) {
-	resourceSyncerInformers := v1helpers.NewKubeInformersForNamespaces(
-		kubeClient,
-		api.OpenShiftConfigNamespace,
-		api.OpenShiftConsoleNamespace,
-		api.OpenShiftConfigManagedNamespace,
-	)
+func getResourceSyncer(controllerContext *controllercmd.ControllerContext, configKubeClient, deployKubeClient kubernetes.Interface, dualMode bool, operatorClient v1helpers.OperatorClient) (v1helpers.KubeInformersForNamespaces, *resourcesynccontroller.ResourceSyncController) {
+	if !dualMode {
+		// single mode: unchanged construction; configKubeClient and
+		// deployKubeClient alias one instance here
+		resourceSyncerInformers := v1helpers.NewKubeInformersForNamespaces(
+			deployKubeClient,
+			api.OpenShiftConfigNamespace,
+			api.OpenShiftConsoleNamespace,
+			api.OpenShiftConfigManagedNamespace,
+		)
+		resourceSyncer := resourcesynccontroller.NewResourceSyncController(
+			"console",
+			operatorClient,
+			resourceSyncerInformers,
+			v1helpers.CachedSecretGetter(deployKubeClient.CoreV1(), resourceSyncerInformers),
+			v1helpers.CachedConfigMapGetter(deployKubeClient.CoreV1(), resourceSyncerInformers),
+			controllerContext.EventRecorder,
+		)
+		return resourceSyncerInformers, resourceSyncer
+	}
+
+	// dual mode: the sync rules copy resources from config namespaces into
+	// the operand namespace, so the informer map reads each namespace from
+	// the API that owns it while the deployment client carries the writes
+	resourceSyncerInformers := mixedKubeInformersForNamespaces{
+		api.OpenShiftConfigNamespace: informers.NewSharedInformerFactoryWithOptions(
+			configKubeClient,
+			resync,
+			informers.WithNamespace(api.OpenShiftConfigNamespace),
+		),
+		api.OpenShiftConfigManagedNamespace: informers.NewSharedInformerFactoryWithOptions(
+			configKubeClient,
+			resync,
+			informers.WithNamespace(api.OpenShiftConfigManagedNamespace),
+		),
+		api.OpenShiftConsoleNamespace: informers.NewSharedInformerFactoryWithOptions(
+			deployKubeClient,
+			resync,
+			informers.WithNamespace(api.OpenShiftConsoleNamespace),
+		),
+	}
 	resourceSyncer := resourcesynccontroller.NewResourceSyncController(
 		"console",
 		operatorClient,
 		resourceSyncerInformers,
-		v1helpers.CachedSecretGetter(kubeClient.CoreV1(), resourceSyncerInformers),
-		v1helpers.CachedConfigMapGetter(kubeClient.CoreV1(), resourceSyncerInformers),
+		v1helpers.CachedSecretGetter(deployKubeClient.CoreV1(), resourceSyncerInformers),
+		v1helpers.CachedConfigMapGetter(deployKubeClient.CoreV1(), resourceSyncerInformers),
 		controllerContext.EventRecorder,
 	)
 	return resourceSyncerInformers, resourceSyncer
