@@ -134,11 +134,19 @@ Routes), so a plain kube cluster works with the route CRD installed.
 
 ## Example RBAC
 
-See `examples/dual-api/` for a namespaced Role for the deployment cluster
-covering the operand kinds plus read-only Route access. The config
-cluster needs the existing payload ClusterRoles bound to the kubeconfig's
-identity, which already include cluster-scoped Node list/watch for the
-config-side informer.
+See `examples/dual-api/` for the deployment cluster: a namespaced Role for
+the operand kinds (including events for the recorder) plus read-only Route
+access, a Role in the operator's own namespace (leader election, events, pod
+owner-ref resolution, migration cleanup), and the standard
+`extension-apiserver-authentication-reader` binding in `kube-system` that
+metrics/healthz serving requires. The config cluster needs the existing
+payload ClusterRoles bound to the kubeconfig's identity, which already
+include cluster-scoped Node list/watch for the config-side informer.
+
+One inherent warning: library-go's startup topology detection reads
+`Infrastructure` through the operator's own credentials (the deployment
+API) before the split exists; in dual mode that read is not authorized and
+leader election falls back to HA values. Harmless.
 
 ## Scope
 

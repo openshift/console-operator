@@ -12,7 +12,10 @@
 # ClusterRoles bound to the --config-kubeconfig identity (they already
 # include cluster-scoped Node list/watch for the config-side informer).
 #
-# Mirrors the cluster-network-operator's management-side role pattern.
+# Mirrors the cluster-network-operator's management-side role pattern. Pair
+# with rolebinding-kube-system.yaml (metrics/healthz serving) and the
+# operator-namespace Role in role-operator-namespace.yaml (leader election,
+# events, pod owner-ref resolution, migration-cleanup deletes).
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
@@ -26,6 +29,7 @@ rules:
   - configmaps
   - secrets
   - serviceaccounts
+  - events
   verbs:
   - get
   - list

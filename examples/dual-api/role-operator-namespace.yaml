@@ -1,0 +1,48 @@
+# The operator's own namespace on the deployment cluster (wherever the pod
+# runs): leader election, event recording, library-go's pod owner-reference
+# resolution, and the migration cleanup controller's deletes of
+# console-conversion-webhook leftovers from 4.16 -> 4.xx upgrades.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: console-operator
+  namespace: openshift-console-operator
+rules:
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - create
+  - update
+- apiGroups:
+  - ""
+  resources:
+  - events
+  - pods
+  verbs:
+  - create
+  - patch
+  - get
+  - list
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  verbs:
+  - get
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - services
+  - secrets
+  - configmaps
+  verbs:
+  - delete
