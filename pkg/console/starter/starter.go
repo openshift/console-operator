@@ -169,6 +169,9 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		// core resources
 		cl.deployKubeClient.CoreV1(),           // Secrets, ConfigMaps, Service
 		cl.kubeInformersNamespaced.Core().V1(), // Secrets, ConfigMaps, Service
+		// config-side core resources
+		cl.configKubeClient.CoreV1(),                         // public-console-config writes
+		cl.kubeInformersConfigNamespaced.Core().V1().Nodes(), // Nodes
 		// deployments
 		cl.deployKubeClient.AppsV1(),
 		cl.kubeInformersNamespaced.Apps().V1().Deployments(), // Deployments
