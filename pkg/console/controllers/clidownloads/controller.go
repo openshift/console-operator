@@ -94,7 +94,7 @@ func NewCLIDownloadsSyncController(
 		routeInformer.Informer(),
 	).WithInformers(
 		consoleCLIDownloadsInformers.Informer(),
-	).ResyncEvery(time.Minute).WithSync(ctrl.Sync).
+	).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(ctrl.Sync).
 		ToController("ConsoleCLIDownloadsController", recorder.WithComponentSuffix("console-cli-downloads-controller"))
 }
 

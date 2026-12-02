@@ -84,7 +84,7 @@ func NewServiceAccountSyncController(
 		).WithFilteredEventsInformers( // service account
 		serviceAccountNameFilter,
 		serviceAccountInformer.Informer(),
-	).ResyncEvery(time.Minute).WithSync(ctrl.Sync).
+	).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(ctrl.Sync).
 		ToController(fmt.Sprintf("%sServiceAccountController", strings.Title(controllerName)), recorder.WithComponentSuffix(fmt.Sprintf("%s-service-account-controller", controllerName)))
 }
 
