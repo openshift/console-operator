@@ -40,11 +40,10 @@ import (
 //		- type=CLIAuthStatusHandlerProgressing
 //		- type=CLIAuthStatusHandlerDegraded
 type cliOIDCClientStatusController struct {
-	authnLister                configv1listers.AuthenticationLister
-	authStatusHandler          *status.AuthStatusHandler
-	operatorClient             v1helpers.OperatorClient
-	statusHandler              status.StatusHandler
-	externalOIDCFeatureEnabled bool
+	authnLister       configv1listers.AuthenticationLister
+	authStatusHandler *status.AuthStatusHandler
+	operatorClient    v1helpers.OperatorClient
+	statusHandler     status.StatusHandler
 }
 
 func NewCLIOIDCClientStatusController(
@@ -52,14 +51,12 @@ func NewCLIOIDCClientStatusController(
 	authnInformer configv1informers.AuthenticationInformer,
 	authenticationClient configv1client.AuthenticationInterface,
 	consoleOperatorInformer operatorv1informers.ConsoleInformer,
-	externalOIDCFeatureEnabled bool,
 	recorder events.Recorder,
 ) factory.Controller {
 	c := &cliOIDCClientStatusController{
-		authnLister:                authnInformer.Lister(),
-		authStatusHandler:          status.NewAuthStatusHandler(authenticationClient, api.CLIOIDCClientComponentName, api.TargetNamespace, "CLIOIDCClientStatusController"),
-		externalOIDCFeatureEnabled: externalOIDCFeatureEnabled,
-		operatorClient:             operatorClient,
+		authnLister:       authnInformer.Lister(),
+		authStatusHandler: status.NewAuthStatusHandler(authenticationClient, api.CLIOIDCClientComponentName, api.TargetNamespace, "CLIOIDCClientStatusController"),
+		operatorClient:    operatorClient,
 	}
 	return factory.New().
 		WithSync(c.sync).
@@ -88,12 +85,6 @@ func (c *cliOIDCClientStatusController) HandleRemoved(ctx context.Context) error
 
 func (c *cliOIDCClientStatusController) HandleManaged(ctx context.Context) error {
 	klog.V(4).Info("Console is in managed state, syncing CLI OIDC client status.")
-
-	if !c.externalOIDCFeatureEnabled {
-		c.statusHandler.AddConditions(status.HandleProgressingOrDegraded("CLIOIDCClientStatus", "", nil))
-		c.statusHandler.AddConditions(status.HandleProgressingOrDegraded("CLIAuthStatusHandler", "", nil))
-		return c.statusHandler.FlushAndReturn(ctx, nil)
-	}
 
 	authnConfig, err := c.authnLister.Get(api.ConfigResourceName)
 	if err != nil {
