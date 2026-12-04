@@ -116,13 +116,17 @@ if !shouldExist {
 ```
 
 ### 7. Feature Gate Handling
-Check feature gates before syncing gated resources:
+Use feature gates to control reconciliation of gated fields. For example, `starter.go` passes the `TLSGroupPreferences` gate state to the API server config observer.
+
 ```go
-if featureGates.Enabled(features.ExternalOIDC) {
-    if err := c.syncOIDCResources(ctx); err != nil {
-        return err
-    }
-}
+configObserver := configobservercontroller.NewConfigObserver(
+    operatorClient,
+    configInformers,
+    resourceSyncer,
+    recorder,
+    featureGates.Enabled(tlsGroupPreferencesFeatureGate),
+    consoleapiserver.IsFIPSEnabled(),
+)
 ```
 
 ## Anti-Patterns
