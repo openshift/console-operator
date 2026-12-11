@@ -76,7 +76,7 @@ spec:
               path: /health
               port: 8443
               scheme: HTTPS
-            failureThreshold: 1
+            failureThreshold: 3
             initialDelaySeconds: 0
             periodSeconds: 10
             successThreshold: 1

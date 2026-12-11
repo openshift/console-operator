@@ -562,6 +562,110 @@ func TestDefaultDeployment(t *testing.T) {
 	}
 }
 
+// consoleHealthProbeHandler returns the HTTPS /health handler shared by the
+// console container probes. A new value is returned on each call so that
+// expected probes do not share pointers.
+func consoleHealthProbeHandler() corev1.ProbeHandler {
+	return corev1.ProbeHandler{
+		HTTPGet: &corev1.HTTPGetAction{
+			Path:   "/health",
+			Port:   intstr.FromInt32(api.ConsoleContainerTargetPort),
+			Scheme: corev1.URISchemeHTTPS,
+		},
+	}
+}
+
+// TestDefaultDeploymentConsoleProbes verifies the probes of the console
+// container rendered by DefaultDeployment. Unlike TestDefaultDeployment, whose
+// expected container is read from the same embedded manifest, the expected
+// probes here are literals, so an unintended change to the probe settings in
+// console-deployment.yaml is detected.
+func TestDefaultDeploymentConsoleProbes(t *testing.T) {
+	wantStartupProbe := &corev1.Probe{
+		ProbeHandler:        consoleHealthProbeHandler(),
+		InitialDelaySeconds: 0,
+		TimeoutSeconds:      10,
+		PeriodSeconds:       10,
+		SuccessThreshold:    1,
+		FailureThreshold:    30,
+	}
+	wantLivenessProbe := &corev1.Probe{
+		ProbeHandler:        consoleHealthProbeHandler(),
+		InitialDelaySeconds: 0,
+		TimeoutSeconds:      10,
+		PeriodSeconds:       10,
+		SuccessThreshold:    1,
+		FailureThreshold:    3,
+	}
+	wantReadinessProbe := &corev1.Probe{
+		ProbeHandler:        consoleHealthProbeHandler(),
+		InitialDelaySeconds: 0,
+		TimeoutSeconds:      1,
+		PeriodSeconds:       10,
+		SuccessThreshold:    1,
+		FailureThreshold:    3,
+	}
+
+	tests := []struct {
+		name                 string
+		infrastructureConfig *configv1.Infrastructure
+	}{
+		{
+			name: "Test highly available topology",
+			infrastructureConfig: infrastructureConfigWithTopology(configv1.HighlyAvailableTopologyMode,
+				configv1.HighlyAvailableTopologyMode),
+		},
+		{
+			name: "Test single replica topology",
+			infrastructureConfig: infrastructureConfigWithTopology(configv1.SingleReplicaTopologyMode,
+				configv1.SingleReplicaTopologyMode),
+		},
+		{
+			name: "Test external control plane topology",
+			infrastructureConfig: infrastructureConfigWithTopology(configv1.ExternalTopologyMode,
+				configv1.HighlyAvailableTopologyMode),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deployment := DefaultDeployment(
+				&operatorsv1.Console{},
+				&corev1.ConfigMap{},
+				&corev1.ConfigMap{},
+				nil,
+				nil,
+				configmap.TrustedCAStub(),
+				&corev1.Secret{},
+				nil,
+				&corev1.Secret{},
+				&configv1.Proxy{},
+				tt.infrastructureConfig,
+			)
+
+			var consoleContainer *corev1.Container
+			for i := range deployment.Spec.Template.Spec.Containers {
+				if deployment.Spec.Template.Spec.Containers[i].Name == api.OpenShiftConsoleName {
+					consoleContainer = &deployment.Spec.Template.Spec.Containers[i]
+					break
+				}
+			}
+			if consoleContainer == nil {
+				t.Fatalf("container %q not found in rendered console deployment", api.OpenShiftConsoleName)
+			}
+
+			if diff := deep.Equal(consoleContainer.LivenessProbe, wantLivenessProbe); diff != nil {
+				t.Errorf("unexpected console liveness probe: %v", diff)
+			}
+			if diff := deep.Equal(consoleContainer.ReadinessProbe, wantReadinessProbe); diff != nil {
+				t.Errorf("unexpected console readiness probe: %v", diff)
+			}
+			if diff := deep.Equal(consoleContainer.StartupProbe, wantStartupProbe); diff != nil {
+				t.Errorf("unexpected console startup probe: %v", diff)
+			}
+		})
+	}
+}
+
 func TestWithConsoleAnnotations(t *testing.T) {
 	type args struct {
 		deployment               *appsv1.Deployment
