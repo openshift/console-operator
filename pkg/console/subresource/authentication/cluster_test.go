@@ -116,6 +116,34 @@ func TestGetOIDCOCLoginCommand(t *testing.T) {
 				"https://some-api-url",
 			},
 			output: "oc login https://some-api-url --issuer-url https://some-issuer-url --exec-plugin oc-oidc --client-id some-client-id --extra-scopes foo,bar",
+		}, {
+			name: "With issuer certificate authority",
+			args: args{
+				&config.Authentication{
+					Spec: config.AuthenticationSpec{
+						OIDCProviders: []config.OIDCProvider{
+							{
+								Issuer: config.TokenIssuer{
+									URL: "https://some-issuer-url",
+									CertificateAuthority: config.ConfigMapNameReference{
+										Name: "some-idp-ca",
+									},
+								},
+								Name: "some-oidc-provider",
+								OIDCClients: []config.OIDCClientConfig{
+									{
+										ComponentNamespace: api.TargetNamespace,
+										ComponentName:      api.CLIOIDCClientComponentName,
+										ClientID:           "some-client-id",
+									},
+								},
+							},
+						},
+					},
+				},
+				"https://some-api-url",
+			},
+			output: "oc login https://some-api-url --issuer-url https://some-issuer-url --exec-plugin oc-oidc --client-id some-client-id --oidc-certificate-authority /path/to/idp-ca-bundle.crt",
 		},
 	}
 	for _, test := range tests {
