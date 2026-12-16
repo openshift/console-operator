@@ -20,7 +20,12 @@ func GetOIDCOCLoginCommand(authConfig *configv1.Authentication, apiServerURL str
 		extraScopes = fmt.Sprintf(" --extra-scopes %s", strings.Join(clientConfig.ExtraScopes, ","))
 	}
 
-	return fmt.Sprintf("oc login %s --issuer-url %s --exec-plugin oc-oidc --client-id %s%s", apiServerURL, provider.Issuer.URL, clientConfig.ClientID, extraScopes)
+	idpCA := ""
+	if provider.Issuer.CertificateAuthority.Name != "" {
+		idpCA = " --oidc-certificate-authority /path/to/idp-ca-bundle.crt"
+	}
+
+	return fmt.Sprintf("oc login %s --issuer-url %s --exec-plugin oc-oidc --client-id %s%s%s", apiServerURL, provider.Issuer.URL, clientConfig.ClientID, extraScopes, idpCA)
 }
 
 func GetOIDCClientConfig(authnConfig *configv1.Authentication, componentNamespace, componentName string) (*configv1.OIDCProvider, *configv1.OIDCClientConfig) {
