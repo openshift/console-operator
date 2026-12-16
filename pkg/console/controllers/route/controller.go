@@ -99,7 +99,7 @@ func NewRouteSyncController(
 		ingressControllerInformer.Informer(),
 	).WithInformers( // routes — watch all routes in namespace for additional route discovery
 		routeInformer.Informer(),
-	).ResyncEvery(time.Minute).WithSync(ctrl.Sync).
+	).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(ctrl.Sync).
 		ToController(fmt.Sprintf("%sRouteController", strings.Title(routeName)), recorder.WithComponentSuffix(fmt.Sprintf("%s-route-controller", routeName)))
 }
 
