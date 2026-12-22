@@ -199,7 +199,19 @@ func (c *RouteSyncController) Sync(ctx context.Context, controllerContext factor
 
 func (c *RouteSyncController) removeRoute(ctx context.Context, routeName string) error {
 	err := c.routeClient.Routes(api.OpenShiftConsoleNamespace).Delete(ctx, routeName, metav1.DeleteOptions{})
+	if err == nil {
+		return nil
+	}
+	// Route already gone — nothing to do
 	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	// Tolerate transient API errors (e.g. API server briefly unavailable
+	// during Two-Node Fencing upgrade recovery). The controller will
+	// retry on the next sync cycle.
+	if apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsTooManyRequests(err) || apierrors.IsTimeout(err) {
+		klog.V(4).Infof("Transient error deleting route %s, will retry on next sync: %v", routeName, err)
 		return nil
 	}
 	return err

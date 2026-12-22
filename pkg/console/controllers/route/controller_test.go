@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -10,8 +11,16 @@ import (
 
 	// k8s
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	// openshift
+	routev1 "github.com/openshift/api/route/v1"
+	routeclientv1 "github.com/openshift/client-go/route/clientset/versioned/typed/route/v1"
 
 	// console-operator
+	"github.com/openshift/console-operator/pkg/api"
 	routesub "github.com/openshift/console-operator/pkg/console/subresource/route"
 )
 
@@ -196,6 +205,97 @@ func TestValidateCustomCertSecret(t *testing.T) {
 			}
 			if diff := deep.Equal(err, tt.want.err); diff != nil {
 				t.Error(diff)
+			}
+		})
+	}
+}
+
+// fakeRoutesGetter records the namespace passed to Routes and returns a
+// RouteInterface whose Delete result is fixed by the test.
+type fakeRoutesGetter struct {
+	route routeclientv1.RouteInterface
+	ns    string
+}
+
+func (f *fakeRoutesGetter) Routes(namespace string) routeclientv1.RouteInterface {
+	f.ns = namespace
+	return f.route
+}
+
+// fakeRouteDeleter implements the Delete call used by removeRoute.
+// Other RouteInterface methods are unused and panic if invoked.
+type fakeRouteDeleter struct {
+	routeclientv1.RouteInterface
+	deleteErr error
+	deleted   []string
+}
+
+func (f *fakeRouteDeleter) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	f.deleted = append(f.deleted, name)
+	return f.deleteErr
+}
+
+func TestRemoveRoute(t *testing.T) {
+	const routeName = "console"
+	routeGR := schema.GroupResource{Group: routev1.GroupName, Resource: "routes"}
+
+	tests := []struct {
+		name      string
+		deleteErr error
+		wantErr   error
+	}{
+		{
+			name:      "delete succeeds when route exists",
+			deleteErr: nil,
+			wantErr:   nil,
+		},
+		{
+			name:      "returns nil when route is not found",
+			deleteErr: apierrors.NewNotFound(routeGR, routeName),
+			wantErr:   nil,
+		},
+		{
+			name:      "returns nil on server timeout",
+			deleteErr: apierrors.NewServerTimeout(routeGR, "delete", 1),
+			wantErr:   nil,
+		},
+		{
+			name:      "returns nil on service unavailable",
+			deleteErr: apierrors.NewServiceUnavailable("apiserver temporarily unavailable"),
+			wantErr:   nil,
+		},
+		{
+			name:      "returns nil on too many requests",
+			deleteErr: apierrors.NewTooManyRequests("apiserver is throttling", 1),
+			wantErr:   nil,
+		},
+		{
+			name:      "returns nil on timeout",
+			deleteErr: apierrors.NewTimeoutError("request timed out", 1),
+			wantErr:   nil,
+		},
+		{
+			name:      "returns the error on a real failure",
+			deleteErr: apierrors.NewForbidden(routeGR, routeName, fmt.Errorf("denied")),
+			wantErr:   apierrors.NewForbidden(routeGR, routeName, fmt.Errorf("denied")),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deleter := &fakeRouteDeleter{deleteErr: tt.deleteErr}
+			getter := &fakeRoutesGetter{route: deleter}
+			c := &RouteSyncController{routeClient: getter}
+
+			err := c.removeRoute(context.Background(), routeName)
+			if diff := deep.Equal(err, tt.wantErr); diff != nil {
+				t.Error(diff)
+			}
+			if getter.ns != api.OpenShiftConsoleNamespace {
+				t.Errorf("Routes() namespace = %q, want %q", getter.ns, api.OpenShiftConsoleNamespace)
+			}
+			if diff := deep.Equal(deleter.deleted, []string{routeName}); diff != nil {
+				t.Errorf("deleted routes: %v", diff)
 			}
 		})
 	}
