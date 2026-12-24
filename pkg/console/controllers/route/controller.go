@@ -199,7 +199,19 @@ func (c *RouteSyncController) Sync(ctx context.Context, controllerContext factor
 
 func (c *RouteSyncController) removeRoute(ctx context.Context, routeName string) error {
 	err := c.routeClient.Routes(api.OpenShiftConsoleNamespace).Delete(ctx, routeName, metav1.DeleteOptions{})
+	if err == nil {
+		return nil
+	}
+	// Route already gone — nothing to do
 	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	// Tolerate transient API errors (e.g. API server briefly unavailable
+	// during Two-Node Fencing upgrade recovery). The controller will
+	// retry on the next sync cycle.
+	if apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsTooManyRequests(err) || apierrors.IsTimeout(err) {
+		klog.V(4).Infof("Transient error deleting route %s, will retry on next sync: %v", routeName, err)
 		return nil
 	}
 	return err
@@ -398,9 +410,20 @@ func (c *RouteSyncController) cleanupOrphanedAdditionalRoutes(ctx context.Contex
 			continue
 		}
 		klog.V(2).Infof("deleting orphaned additional route %s", route.Name)
-		if err := c.routeClient.Routes(api.OpenShiftConsoleNamespace).Delete(ctx, route.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to delete orphaned route %s: %w", route.Name, err)
+		err := c.routeClient.Routes(api.OpenShiftConsoleNamespace).Delete(ctx, route.Name, metav1.DeleteOptions{})
+		if err == nil || apierrors.IsNotFound(err) {
+			continue
 		}
+		// Tolerate transient API errors (e.g. API server briefly unavailable
+		// during Two-Node Fencing upgrade recovery). The controller will
+		// retry on the next sync cycle. Continue so other orphans are still
+		// deleted in this pass.
+		if apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
+			apierrors.IsTooManyRequests(err) || apierrors.IsTimeout(err) {
+			klog.V(4).Infof("Transient error deleting additional route %s, will retry on next sync: %v", route.Name, err)
+			continue
+		}
+		return fmt.Errorf("failed to delete orphaned route %s: %w", route.Name, err)
 	}
 	return nil
 }
