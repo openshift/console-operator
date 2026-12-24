@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -14,10 +15,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/tools/cache"
 
 	// openshift
 	routev1 "github.com/openshift/api/route/v1"
 	routeclientv1 "github.com/openshift/client-go/route/clientset/versioned/typed/route/v1"
+	routev1listers "github.com/openshift/client-go/route/listers/route/v1"
 
 	// console-operator
 	"github.com/openshift/console-operator/pkg/api"
@@ -222,16 +226,23 @@ func (f *fakeRoutesGetter) Routes(namespace string) routeclientv1.RouteInterface
 	return f.route
 }
 
-// fakeRouteDeleter implements the Delete call used by removeRoute.
+// fakeRouteDeleter implements the Delete call used by route cleanup.
 // Other RouteInterface methods are unused and panic if invoked.
+// deleteErrs, when set, overrides deleteErr for named routes.
 type fakeRouteDeleter struct {
 	routeclientv1.RouteInterface
-	deleteErr error
-	deleted   []string
+	deleteErr  error
+	deleteErrs map[string]error
+	deleted    []string
 }
 
 func (f *fakeRouteDeleter) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
 	f.deleted = append(f.deleted, name)
+	if f.deleteErrs != nil {
+		if err, ok := f.deleteErrs[name]; ok {
+			return err
+		}
+	}
 	return f.deleteErr
 }
 
@@ -295,6 +306,136 @@ func TestRemoveRoute(t *testing.T) {
 				t.Errorf("Routes() namespace = %q, want %q", getter.ns, api.OpenShiftConsoleNamespace)
 			}
 			if diff := deep.Equal(deleter.deleted, []string{routeName}); diff != nil {
+				t.Errorf("deleted routes: %v", diff)
+			}
+		})
+	}
+}
+
+func newAdditionalRoute(name string) *routev1.Route {
+	return &routev1.Route{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: api.OpenShiftConsoleNamespace,
+			Labels: map[string]string{
+				routesub.AdditionalRouteLabel: "true",
+			},
+		},
+	}
+}
+
+func newRouteLister(t *testing.T, routes ...*routev1.Route) routev1listers.RouteLister {
+	t.Helper()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	for _, route := range routes {
+		if err := indexer.Add(route); err != nil {
+			t.Fatalf("add route %s: %v", route.Name, err)
+		}
+	}
+	return routev1listers.NewRouteLister(indexer)
+}
+
+func TestCleanupOrphanedAdditionalRoutes(t *testing.T) {
+	const (
+		controllerRoute = "console"
+		orphan          = "console-orphan"
+	)
+	routeGR := schema.GroupResource{Group: routev1.GroupName, Resource: "routes"}
+	forbidden := apierrors.NewForbidden(routeGR, orphan, fmt.Errorf("denied"))
+
+	tests := []struct {
+		name        string
+		routes      []*routev1.Route
+		desired     []string
+		deleteErr   error
+		deleteErrs  map[string]error
+		wantErr     error
+		wantDeleted []string
+	}{
+		{
+			name:        "delete succeeds when orphaned route exists",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns nil when route is not found",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   apierrors.NewNotFound(routeGR, orphan),
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns nil on server timeout",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   apierrors.NewServerTimeout(routeGR, "delete", 1),
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns nil on service unavailable",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   apierrors.NewServiceUnavailable("apiserver temporarily unavailable"),
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns nil on too many requests",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   apierrors.NewTooManyRequests("apiserver is throttling", 1),
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns nil on timeout",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   apierrors.NewTimeoutError("request timed out", 1),
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:        "returns the error on a real failure",
+			routes:      []*routev1.Route{newAdditionalRoute(orphan)},
+			deleteErr:   forbidden,
+			wantErr:     forbidden,
+			wantDeleted: []string{orphan},
+		},
+		{
+			name:   "transient error does not stop cleanup of later orphans",
+			routes: []*routev1.Route{newAdditionalRoute("console-a"), newAdditionalRoute("console-b")},
+			deleteErrs: map[string]error{
+				"console-a": apierrors.NewServerTimeout(routeGR, "delete", 1),
+			},
+			wantDeleted: []string{"console-a", "console-b"},
+		},
+		{
+			name: "skips desired routes and routes owned by another controller",
+			routes: []*routev1.Route{
+				newAdditionalRoute("console-kept"),
+				newAdditionalRoute(orphan),
+				newAdditionalRoute("downloads-orphan"),
+			},
+			desired:     []string{"console-kept"},
+			wantDeleted: []string{orphan},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deleter := &fakeRouteDeleter{deleteErr: tt.deleteErr, deleteErrs: tt.deleteErrs}
+			getter := &fakeRoutesGetter{route: deleter}
+			c := &RouteSyncController{
+				routeName:   controllerRoute,
+				routeClient: getter,
+				routeLister: newRouteLister(t, tt.routes...),
+			}
+
+			err := c.cleanupOrphanedAdditionalRoutes(context.Background(), sets.NewString(tt.desired...))
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("cleanupOrphanedAdditionalRoutes() = %v, want nil", err)
+				}
+			} else if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("cleanupOrphanedAdditionalRoutes() = %v, want %v", err, tt.wantErr)
+			}
+			if getter.ns != api.OpenShiftConsoleNamespace && len(tt.wantDeleted) > 0 {
+				t.Errorf("Routes() namespace = %q, want %q", getter.ns, api.OpenShiftConsoleNamespace)
+			}
+			if diff := deep.Equal(sets.NewString(deleter.deleted...).List(), sets.NewString(tt.wantDeleted...).List()); diff != nil {
 				t.Errorf("deleted routes: %v", diff)
 			}
 		})
