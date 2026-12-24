@@ -182,6 +182,30 @@ func (c *oidcSetupController) sync(ctx context.Context, syncCtx factory.SyncCont
 	return statusHandler.FlushAndReturn(ctx, nil)
 }
 
+// oidcOwnerRefs builds the owner references for the copied CA configmap.
+// In single mode it is the Console owner reference. In dual-API mode
+// (OwnerRefFrom returns nil) any references already on the target are
+// marked for removal (UID + "-"), because the vendored
+// SyncPartialConfigMap/ApplyConfigMap merge keeps existing references when
+// the desired list is empty — a stale Console reference would otherwise
+// stay on the target and make the deployment cluster's garbage collector
+// eligible to delete it.
+func oidcOwnerRefs(operatorConfig *operatorv1.Console, existingTarget *corev1.ConfigMap) []metav1.OwnerReference {
+	if ownerRef := utilsub.OwnerRefFrom(operatorConfig); ownerRef != nil {
+		return []metav1.OwnerReference{*ownerRef}
+	}
+	if existingTarget == nil {
+		return nil
+	}
+	var removalRefs []metav1.OwnerReference
+	for _, oR := range existingTarget.OwnerReferences {
+		removalRef := oR.DeepCopy()
+		removalRef.UID = removalRef.UID + "-"
+		removalRefs = append(removalRefs, *removalRef)
+	}
+	return removalRefs
+}
+
 func (c *oidcSetupController) syncAuthTypeOIDC(ctx context.Context, authnConfig *configv1.Authentication, operatorConfig *operatorv1.Console, recorder events.Recorder) error {
 	oidcProvider, clientConfig := authnsub.GetOIDCClientConfig(authnConfig, api.TargetNamespace, api.OpenShiftConsoleName)
 	if clientConfig == nil {
@@ -212,13 +236,17 @@ func (c *oidcSetupController) syncAuthTypeOIDC(ctx context.Context, authnConfig 
 			return fmt.Errorf("failed to get the CA configMap %q configured for the OIDC provider %q: %w", caCMName, oidcProvider.Name, err)
 		}
 
+		// the target may already exist with owner references from a previous
+		// single-API deployment on this cluster
+		existingTarget, _ := c.targetNSConfigMapLister.ConfigMaps(api.TargetNamespace).Get(caCM.Name)
+
 		_, _, err = resourceapply.SyncPartialConfigMap(ctx,
 			c.configMapClient,
 			recorder,
 			caCM.Namespace, caCM.Name,
 			api.TargetNamespace, caCM.Name,
 			sets.New[string]("ca-bundle.crt"),
-			[]metav1.OwnerReference{*utilsub.OwnerRefFrom(operatorConfig)})
+			oidcOwnerRefs(operatorConfig, existingTarget))
 		if err != nil {
 			return fmt.Errorf("failed to sync the provider's CA configMap: %w", err)
 		}

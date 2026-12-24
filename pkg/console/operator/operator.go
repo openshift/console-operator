@@ -70,14 +70,15 @@ type consoleOperator struct {
 	featureGateLister    configlistersv1.FeatureGateLister
 	dynamicClient        dynamic.Interface
 	// core kube
-	secretsClient            coreclientv1.SecretsGetter
-	secretsLister            corev1listers.SecretLister
-	configNSSecretLister     corev1listers.SecretLister
-	configMapClient          coreclientv1.ConfigMapsGetter
-	targetNSConfigMapLister  corev1listers.ConfigMapLister // for openshift-console namespace
-	managedNSConfigMapLister corev1listers.ConfigMapLister // for openshift-config-managed namespace
-	nodeLister               corev1listers.NodeLister
-	deploymentClient         appsclientv1.DeploymentsGetter
+	secretsClient             coreclientv1.SecretsGetter
+	secretsLister             corev1listers.SecretLister
+	configNSSecretLister      corev1listers.SecretLister
+	configMapClient           coreclientv1.ConfigMapsGetter
+	configSideConfigMapClient coreclientv1.ConfigMapsGetter
+	targetNSConfigMapLister   corev1listers.ConfigMapLister // for openshift-console namespace
+	managedNSConfigMapLister  corev1listers.ConfigMapLister // for openshift-config-managed namespace
+	nodeLister                corev1listers.NodeLister
+	deploymentClient          appsclientv1.DeploymentsGetter
 	// openshift
 	operatorNSConfigMapLister corev1listers.ConfigMapLister //for openshift-console-operator namespace
 	configNSConfigMapLister   corev1listers.ConfigMapLister //for openshift-config namespace
@@ -122,6 +123,10 @@ func NewConsoleOperator(
 	// core resources
 	corev1Client coreclientv1.CoreV1Interface,
 	coreV1 corev1.Interface,
+	// config-side core resources: public-console-config writes and Nodes,
+	// which describe the config cluster's fleet
+	configSideCoreClient coreclientv1.CoreV1Interface,
+	configSideNodeInformer corev1.NodeInformer,
 	// deployments
 	deploymentClient appsclientv1.DeploymentsGetter,
 	deploymentInformer appsinformersv1.DeploymentInformer,
@@ -149,7 +154,7 @@ func NewConsoleOperator(
 	targetNSConfigMapInformer := coreV1.ConfigMaps()
 	managedNSConfigMapInformer := managedCoreV1.ConfigMaps()
 	serviceInformer := coreV1.Services()
-	nodeInformer := coreV1.Nodes()
+	nodeInformer := configSideNodeInformer
 	configV1Informers := configInformer.Config().V1()
 	configNameFilter := util.IncludeNamesFilter(api.ConfigResourceName)
 
@@ -174,7 +179,8 @@ func NewConsoleOperator(
 		secretsLister:        secretsInformer.Lister(),
 		configNSSecretLister: configSecretsInformer.Lister(),
 
-		configMapClient: corev1Client,
+		configMapClient:           corev1Client,
+		configSideConfigMapClient: configSideCoreClient,
 
 		targetNSConfigMapLister:   targetNSConfigMapInformer.Lister(),
 		operatorNSConfigMapLister: operatorNSConfigMapInformer.Lister(),
@@ -408,7 +414,8 @@ func (c *consoleOperator) removeConsole(ctx context.Context, operatorConfig *ope
 	// NOTE: CVO controls the deployment for downloads, console-operator cannot delete it.
 	errs = append(errs, c.deploymentClient.Deployments(api.TargetNamespace).Delete(ctx, deployment.Stub().Name, metav1.DeleteOptions{}))
 	// clear the console URL from the public config map in openshift-config-managed
-	_, _, updateConfigErr := resourceapply.ApplyConfigMap(ctx, c.configMapClient, recorder, configmap.EmptyPublicConfig())
+	// (a config-API namespace)
+	_, _, updateConfigErr := resourceapply.ApplyConfigMap(ctx, c.configSideConfigMapClient, recorder, configmap.EmptyPublicConfig())
 	errs = append(errs, updateConfigErr)
 
 	// filter out 404 errors, which indicate that resource is already deleted

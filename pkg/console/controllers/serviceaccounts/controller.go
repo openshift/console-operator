@@ -137,11 +137,12 @@ func (c *ServiceAccountSyncController) SyncServiceAccount(ctx context.Context, o
 
 	existingServiceAccount, err := c.serviceAccountClient.ServiceAccounts(serviceAccount.Namespace).Get(ctx, serviceAccount.Name, metav1.GetOptions{})
 
+	desiredOwnerRef := subresourceutil.OwnerRefFrom(operatorConfigCopy)
 	if err == nil {
 		for _, oR := range existingServiceAccount.OwnerReferences {
 			// mark ownerref for deletion. we cannot have multiple owner refs
 			// https://github.com/openshift/library-go/blob/master/pkg/operator/resource/resourcemerge/object_merger.go#L214-L219
-			if reflect.DeepEqual(oR, *subresourceutil.OwnerRefFrom(operatorConfigCopy)) {
+			if desiredOwnerRef != nil && reflect.DeepEqual(oR, *desiredOwnerRef) {
 				continue // we want to keep this controller=true
 			}
 			removalRef := oR.DeepCopy()
@@ -175,6 +176,10 @@ func (c *ServiceAccountSyncController) DefaultServiceAccount(cr *operatorv1.Cons
 	if serviceAccount.Name == "" {
 		return nil, fmt.Errorf("No service account found for name %v .", c.serviceAccountName)
 	}
-	serviceAccount.SetOwnerReferences([]metav1.OwnerReference{*subresourceutil.OwnerRefFrom(cr)})
+	// in dual-API mode OwnerRefFrom returns nil and the service account is
+	// applied without owner references
+	if ownerRef := subresourceutil.OwnerRefFrom(cr); ownerRef != nil {
+		serviceAccount.SetOwnerReferences([]metav1.OwnerReference{*ownerRef})
+	}
 	return serviceAccount, nil
 }

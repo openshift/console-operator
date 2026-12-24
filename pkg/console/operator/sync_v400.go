@@ -319,7 +319,7 @@ func (co *consoleOperator) SyncConsolePublicConfig(ctx context.Context, consoleU
 	var changed bool
 	err := controllersutil.RetryOnTransientError(func() error {
 		var e error
-		cm, changed, e = resourceapply.ApplyConfigMap(ctx, co.configMapClient, recorder, requiredConfigMap)
+		cm, changed, e = resourceapply.ApplyConfigMap(ctx, co.configSideConfigMapClient, recorder, requiredConfigMap)
 		return e
 	})
 	return cm, changed, err

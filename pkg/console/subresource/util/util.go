@@ -59,9 +59,24 @@ func AddOwnerRef(obj metav1.Object, ownerRef *metav1.OwnerReference) {
 	}
 }
 
+// ownerRefsEnabled controls whether operand objects receive an owner
+// reference to the Console CR. It is disabled in dual-API mode, where
+// operands are applied to a different cluster than the one hosting the
+// Console CR: the CR's UID is unknown on the deployment cluster and its
+// garbage collector would treat the dependents as orphans to delete.
+// It is set once at operator startup, before any controller runs.
+var ownerRefsEnabled = true
+
+// SetOwnerRefsEnabled enables or disables Console owner references on
+// operand objects. Call once at startup; not safe for concurrent use with
+// OwnerRefFrom.
+func SetOwnerRefsEnabled(enabled bool) {
+	ownerRefsEnabled = enabled
+}
+
 // func RemoveOwnerRef
 func OwnerRefFrom(cr *operatorv1.Console) *metav1.OwnerReference {
-	if cr == nil {
+	if cr == nil || !ownerRefsEnabled {
 		return nil
 	}
 
