@@ -6,7 +6,6 @@ import (
 	"time"
 
 	configv1client "github.com/openshift/client-go/config/clientset/versioned/typed/config/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	configv1 "github.com/openshift/api/config/v1"
@@ -63,7 +62,7 @@ func NewCLIOIDCClientStatusController(
 	}
 	return factory.New().
 		WithSync(c.sync).
-		ResyncEvery(wait.Jitter(time.Minute, 1.0)).
+		WithAdaptiveResync(time.Minute, 30*time.Minute).
 		WithInformers(
 			authnInformer.Informer(),
 			consoleOperatorInformer.Informer(),

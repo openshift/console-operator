@@ -64,7 +64,7 @@ func NewUpgradeNotificationController(
 		WithFilteredEventsInformers( // configs
 			util.IncludeNamesFilter(api.VersionResourceName),
 			configV1Informers.ClusterVersions().Informer(),
-		).ResyncEvery(time.Minute).WithSync(ctrl.Sync).
+		).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(ctrl.Sync).
 		ToController("ClusterUpgradeNotificationController", recorder.WithComponentSuffix("cluster-upgrade-notification-controller"))
 }
 

@@ -258,7 +258,7 @@ func NewConsoleOperator(
 	).WithFilteredEventsInformers(
 		util.IncludeNamesFilter(telemetry.TelemeterClientDeploymentName),
 		monitoringDeploymentInformer.Informer(),
-	).ResyncEvery(time.Minute).WithSync(c.Sync).
+	).WithAdaptiveResync(time.Minute, 30*time.Minute).WithSync(c.Sync).
 		ToController("ConsoleOperator", recorder.WithComponentSuffix("console-operator"))
 }
 
