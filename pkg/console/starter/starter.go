@@ -329,7 +329,6 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		recorder,
 	)
 
-	externalOIDCEnabled := featureGates.Enabled("ExternalOIDC")
 	oidcSetupController := oidcsetup.NewOIDCSetupController(
 		operatorClient,
 		kubeClient.CoreV1(),
@@ -340,7 +339,6 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		kubeInformersNamespaced.Core().V1().Secrets(),
 		kubeInformersNamespaced.Core().V1().ConfigMaps(),
 		kubeInformersNamespaced.Apps().V1().Deployments(),
-		externalOIDCEnabled,
 		recorder,
 	)
 
@@ -349,7 +347,6 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		configInformers.Config().V1().Authentications(),
 		configClient.ConfigV1().Authentications(),
 		operatorConfigInformers.Operator().V1().Consoles(),
-		externalOIDCEnabled,
 		recorder,
 	)
 

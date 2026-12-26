@@ -62,8 +62,6 @@ type oidcSetupController struct {
 	targetNSConfigMapLister   corev1listers.ConfigMapLister
 	targetNSDeploymentsLister appsv1listers.DeploymentLister
 
-	externalOIDCFeatureEnabled bool
-
 	authStatusHandler *status.AuthStatusHandler
 }
 
@@ -77,7 +75,6 @@ func NewOIDCSetupController(
 	targetNSsecretsInformer corev1informers.SecretInformer,
 	targetNSConfigMapInformer corev1informers.ConfigMapInformer,
 	targetNSDeploymentsInformer appsv1informers.DeploymentInformer,
-	externalOIDCFeatureEnabled bool,
 	recorder events.Recorder,
 ) factory.Controller {
 	c := &oidcSetupController{
@@ -90,8 +87,6 @@ func NewOIDCSetupController(
 		targetNSSecretsLister:     targetNSsecretsInformer.Lister(),
 		targetNSDeploymentsLister: targetNSDeploymentsInformer.Lister(),
 		targetNSConfigMapLister:   targetNSConfigMapInformer.Lister(),
-
-		externalOIDCFeatureEnabled: externalOIDCFeatureEnabled,
 
 		authStatusHandler: status.NewAuthStatusHandler(authenticationClient, api.OpenShiftConsoleName, api.TargetNamespace, api.OpenShiftConsoleOperator),
 	}
@@ -116,15 +111,6 @@ func (c *oidcSetupController) sync(ctx context.Context, syncCtx factory.SyncCont
 		return err
 	} else if !shouldSync {
 		return nil
-	}
-
-	// we assume API validation won't allow authentication/cluster 'spec.type=OIDC'
-	// if the OIDC feature gate is not enabled
-	if !c.externalOIDCFeatureEnabled {
-		// reset all conditions set by this controller
-		statusHandler.AddConditions(status.HandleProgressingOrDegraded("OIDCClientConfig", "", nil))
-		statusHandler.AddConditions(status.HandleProgressingOrDegraded("AuthStatusHandler", "", nil))
-		return statusHandler.FlushAndReturn(ctx, nil)
 	}
 
 	authnConfig, err := c.authnLister.Get(api.ConfigResourceName)

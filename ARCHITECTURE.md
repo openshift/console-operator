@@ -75,7 +75,7 @@ The operator runs multiple controllers (started in `pkg/console/starter/starter.
 | `ServiceController` | Manages console and downloads services |
 | `OAuthClientsController` | Creates/updates OAuth client for console authentication |
 | `OAuthClientSecretController` | Syncs OAuth client secret |
-| `OIDCSetupController` | Handles external OIDC authentication (feature-gated) |
+| `OIDCSetupController` | Reconciles the console client when `Authentication.spec.type` is `OIDC` |
 | `CLIOIDCClientStatusController` | Reports CLI OIDC client status |
 | `CLIDownloadsController` | Manages ConsoleCLIDownload resources |
 | `DownloadsDeploymentController` | Manages the downloads deployment |
@@ -103,7 +103,6 @@ Feature gates are accessed via `featuregates.FeatureGateAccess` (in `starter.go`
 
 | Feature Gate | Purpose |
 |-------------|---------|
-| `ExternalOIDC` | External OIDC authentication support |
 | `ConsolePluginContentSecurityPolicy` | Content Security Policy for plugins |
 
 ## Resource Syncing
