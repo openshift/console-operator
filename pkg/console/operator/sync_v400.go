@@ -695,27 +695,10 @@ func (co *consoleOperator) SyncTechPreview() (techPreviewEnabled bool, reason st
 	return techPreviewEnabled, "", nil
 }
 
-// Replace with features.FeatureGateOLMLifecycleAndCompatibility once openshift/api is bumped.
-const olmLifecycleAndCompatibilityFeatureGate configv1.FeatureGateName = "OLMLifecycleAndCompatibility"
-
-// SyncOLMLifecycleMetadata determines if OLM lifecycle metadata features should be enabled
-// by checking if the OLMLifecycleAndCompatibility feature gate is enabled in the cluster.
+// SyncOLMLifecycleMetadata reports whether OLM lifecycle metadata features are enabled.
+// They are always enabled now that the gating feature has graduated.
 func (co *consoleOperator) SyncOLMLifecycleMetadata() (olmLifecycleMetadataEnabled bool, reason string, err error) {
-	featureGate, err := co.featureGateLister.Get(api.ConfigResourceName)
-	if err != nil {
-		klog.V(4).Infof("failed to get FeatureGate resource: %v", err)
-		return false, "FailedGet", err
-	}
-
-	for _, versionedGates := range featureGate.Status.FeatureGates {
-		for _, gate := range versionedGates.Enabled {
-			if gate.Name == olmLifecycleAndCompatibilityFeatureGate {
-				klog.V(4).Infoln("OLM lifecycle metadata features are enabled based on the OLMLifecycleAndCompatibility feature gate")
-				return true, "", nil
-			}
-		}
-	}
-	return false, "", nil
+	return true, "", nil
 }
 
 func (co *consoleOperator) SyncCustomLogos(operatorConfig *operatorv1.Console) (error, string) {
